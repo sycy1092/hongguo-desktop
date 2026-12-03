@@ -27,7 +27,8 @@ export class HlsDeckLoader {
               private onFatal: (deck: VideoDeck, message: string) => void,
               private onPreparing:(target:PlaybackTarget,message:string)=>void=()=>{},
               private playbackIntent:(deck:VideoDeck)=>boolean|undefined=()=>undefined,
-              private playbackRate:()=>number=()=>1,private trace?:PlaybackTrace) {}
+              private playbackRate:()=>number=()=>1,private trace?:PlaybackTrace,
+              private onBufferUpdate:(deck:VideoDeck,capacityLimited?:boolean)=>void=()=>{}) {}
   async prepare(index: number, target: PlaybackTarget, signal: AbortSignal, prewarm=false): Promise<VideoDeck> {
     if (signal.aborted) throw aborted();
     const video = this.videos[index];
@@ -175,14 +176,19 @@ export class HlsDeckLoader {
           if (frameId && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(frameId);
         };
         const finish = (error?: Error) => { if (settled) return; settled = true; cleanup(); video.pause(); error ? reject(error) : resolve(); };
-        const prewarmBufferSeconds=prewarm?Math.max(4,this.playbackRate()*3):0;
+        // A warm decoder is the next episode, not a thumbnail probe. Do not
+        // hand it to the switcher until the VOD tail is buffered in full.
+        const prewarmBufferSeconds=prewarm&&Number.isFinite(deck.duration)&&deck.duration>0
+          ?Math.max(0,deck.duration-target.start):0;
         const hasPrewarmBuffer=()=>{
           if(!prewarm)return true;
           const position=Math.max(0,video.currentTime);
           for(let i=0;i<video.buffered.length;i++){
             const end=video.buffered.end(i);
-            // A sealed short episode cannot reach the normal lead, but its entire remaining range is sufficient.
-            const fullTail=deck.sealed&&Number.isFinite(video.duration)&&video.duration>position&&end>=video.duration-.05;
+            // A complete VOD range is the only acceptable hand-off. This also
+            // covers a short episode whose final playlist event arrives after
+            // the browser reports the complete buffered range.
+            const fullTail=Number.isFinite(video.duration)&&video.duration>position&&end>=video.duration-.05;
             if(video.buffered.start(i)<=position+.05&&(end-position>=prewarmBufferSeconds||fullTail))return true;
           }
           return false;
@@ -194,10 +200,15 @@ export class HlsDeckLoader {
         };
         const stop = () => finish(aborted());
         signal.addEventListener('abort', stop, { once: true });
+        // A priming play rejection/frame can arrive after presentation or slot
+        // reuse. Only the unfinished preparation still owns permission to pause.
+        const ownsPriming=()=>!settled&&!released&&!signal.aborted&&this.decks.get(index)===deck;
+        const decoded=()=>{if(!ownsPriming())return;frameDecoded=true;video.pause();finishWhenReady();};
+        const fallback=()=>{if(!ownsPriming())return;if(video.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA)decoded();else priming=false;};
         const ready = () => {
           const complete=engine?.levels[engine.currentLevel]?.details?.live===false;
           deck.duration=episodeDuration(deck.duration,target.duration,video.duration,complete);
-          if (settled || priming || signal.aborted || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth) return;
+          if (!ownsPriming() || priming || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth) return;
           if (target.start > .1) {
             const complete = engine?.levels[engine.currentLevel]?.details?.live === false;
             if (!Number.isFinite(video.duration) || !complete && video.duration < target.start + .1) return;
@@ -205,20 +216,22 @@ export class HlsDeckLoader {
             if (Math.abs(video.currentTime - start) > .1) { video.currentTime = start; return; }
           }
           priming = true;
-          if (video.requestVideoFrameCallback) frameId = video.requestVideoFrameCallback(() => {frameDecoded=true;video.pause();finishWhenReady();});
-          else requestAnimationFrame(() => { if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {frameDecoded=true;video.pause();finishWhenReady();} else priming = false; });
-          void video.play().catch(() => { if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {frameDecoded=true;video.pause();finishWhenReady();} else priming = false; });
+          if (video.requestVideoFrameCallback) frameId = video.requestVideoFrameCallback(decoded);
+          else requestAnimationFrame(fallback);
+          void video.play().catch(fallback);
         };
         for (const name of ['loadeddata', 'loadedmetadata', 'durationchange', 'canplay', 'seeked']) video.addEventListener(name, ready);
         if (Hls.isSupported()) {
-          engine = new Hls({ enableWorker: true, ...playbackBufferConfig(this.playbackRate(),true),
+          engine = new Hls({ enableWorker: true, ...playbackBufferConfig(this.playbackRate(),true,false,{duration:deck.duration,position:target.start,wholeEpisode:prewarm}),
             startPosition:0,lowLatencyMode:false,liveSyncDuration:86400,liveMaxLatencyDuration:Infinity,maxLiveSyncPlaybackRate:1,
             manifestLoadingMaxRetry: 8, fragLoadingMaxRetry: 8, manifestLoadingRetryDelay: 800, fragLoadingRetryDelay: 800 });
           deck.hls = engine;
-          engine.on(Hls.Events.MANIFEST_PARSED, ready); engine.on(Hls.Events.LEVEL_UPDATED,()=>{ready();finishStream();finishWhenReady();});
+          this.onBufferUpdate(deck);
+          engine.on(Hls.Events.MANIFEST_PARSED, ready); engine.on(Hls.Events.LEVEL_UPDATED,()=>{ready();if(!released)this.onBufferUpdate(deck);finishStream();finishWhenReady();});
           engine.on(Hls.Events.FRAG_BUFFERED,(_event,data)=>{if(data.frag.type==='main'){mainFragmentBuffered=true;lastBufferedFragment=typeof data.frag.sn==='number'?data.frag.sn:-1;watchHevcFrame();finishStream();finishWhenReady();}});
           engine.on(Hls.Events.ERROR, (_event, data) => {
             if(released||signal.aborted)return;
+            if(data.details===Hls.ErrorDetails.BUFFER_FULL_ERROR)this.onBufferUpdate(deck,true);
             this.trace?.record({stage:'hls',action:'error',reason:data.type===Hls.ErrorTypes.NETWORK_ERROR?'http-error':'decode-error',
               deckSlot:index,episode:target.episode,jobGeneration,leaseGeneration,httpStatus:data.response?.code,
               currentTime:video.currentTime,duration:video.duration,sealed:deck.sealed,readyState:video.readyState});

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Genre, HistoryItem, Series } from '../../shared/contracts';
 import { Empty, Failure, Poster, message } from './ui';
 import { readCatalog, writeCatalog } from '../catalog-cache';
+import { isExpiredCursor, mergeContinuation, resumableCursor } from '../catalog-pagination';
 import type { CatalogFilterGroup, CatalogResult } from '../catalog-cache';
 import { catalogGroups, catalogRoute, categoryKeys, categorySelected, rankBoards, rankDefaultGenre, readCatalogSelection, saveCatalogSelection } from '../catalog-filters';
 import type { CatalogPage, CatalogSelection, RankGenre } from '../catalog-filters';
@@ -23,18 +24,25 @@ export function SeriesCard({ series, index, favorite, onOpen, onFavorite }: { se
 
 export default function Catalog({ page, query, genre, accountKey, favorites, history, onOpen, onFavorite, onGenre, onReady, onNavigate }: Props) {
   // 只有用户主动点过排行榜页签，才记忆其选择；否则排行榜固定默认第一个页签。
-  const rankPicked = useRef<RankGenre | null>(null);
-  const rankGenre = page === 'rank' ? (rankPicked.current ?? rankDefaultGenre) : genre;
+  const [rankPicked, setRankPicked] = useState<RankGenre>(rankDefaultGenre);
+  const rankGenre = page === 'rank' ? rankPicked : genre;
   const seriesRank = page === 'rank' && rankGenre === 'series';
   const preferenceKey = `${page}:${page === 'rank' ? rankGenre : genre}`;
   const [selection, setSelection] = useState(() => ({ scope: preferenceKey, value: readCatalogSelection(preferenceKey) }));
   const selected = selection.scope === preferenceKey ? selection.value : readCatalogSelection(preferenceKey);
   const changeSelection = (patch: Partial<CatalogSelection>) => { const value = { ...selected, ...patch }; saveCatalogSelection(preferenceKey, value); setSelection({ scope: preferenceKey, value }); };
   const [reload, setReload] = useState(0), [filterReload, setFilterReload] = useState(0);
-  const path = catalogRoute(page, query, genre, selected, rankGenre), cacheKey = path + (page === 'recommend' ? `#account=${accountKey}` : '');
+  // A private result and its in-flight request belong to the account that opened it.
+  const catalogPath = catalogRoute(page, query, genre, selected, rankGenre);
+  // Series ranking pages aggregate official cursor pages into 50 works per
+  // request. Allow the bounded upstream scan to finish before the UI times out.
+  const path = seriesRank ? `${catalogPath}&limit=50` : catalogPath;
+  const cacheKey = path + (page === 'recommend' || page === 'search' ? `#account=${accountKey}` : '');
   const initial = readCatalog(cacheKey);
   const [items, setItems] = useState<Series[]>(initial?.items || []), [loading, setLoading] = useState(true), [error, setError] = useState('');
-  const [cursor, setCursor] = useState(''), [hasMore, setHasMore] = useState(false), [moreLoading, setMoreLoading] = useState(false);
+  // A restored prefix is display-only: its continuation token died with the
+  // previous app session, so wait for the live first page before offering more.
+  const [cursor, setCursor] = useState(''), [hasMore, setHasMore] = useState(false), [moreLoading, setMoreLoading] = useState(false), [moreRecovered, setMoreRecovered] = useState(false);
   const [filterState, setFilterState] = useState<{ genre: Genre; groups: CatalogFilterGroup[] }>(() => ({ genre, groups: catalogGroups(initial?.filters || readCatalog(`/catalog/filters?genre=${genre}`)?.filters) }));
   const groups = filterState.genre === genre ? filterState.groups : catalogGroups(readCatalog(`/catalog/filters?genre=${genre}`)?.filters);
   const [filterLoading, setFilterLoading] = useState(false), [filterError, setFilterError] = useState('');
@@ -59,15 +67,15 @@ export default function Catalog({ page, query, genre, accountKey, favorites, his
     const id = ++generation.current;
     const known = readCatalog(cacheKey), forced = force.current; force.current = false;
     let poll: ReturnType<typeof setTimeout> | undefined, polls = 0, first = true;
-    const apply = (data: CatalogResult, retained = false) => { const keep = page === 'discover' && !data.items?.length && !!readCatalog(cacheKey)?.items.length; if (!keep) { setItems(data.items || []); setCursor(data.cursor || ''); setHasMore(!!data.hasMore); } setCached(keep || retained || !!data.cached); setUpdating(!!data.updating); if (data.filters) { setFilterState({ genre, groups: catalogGroups(data.filters) }); setFilterError(''); } };
+    const apply = (data: CatalogResult, retained = false) => { const keep = page === 'discover' && !data.items?.length && !!readCatalog(cacheKey)?.items.length; if (!keep) { setItems(data.items || []); setCursor(resumableCursor(retained || !!data.cached, data.cursor)); setHasMore(!(retained || data.cached) && !!data.hasMore); } setCached(keep || retained || !!data.cached); setUpdating(!!data.updating); if (data.filters) { setFilterState({ genre, groups: catalogGroups(data.filters) }); setFilterError(''); } };
     if (scope.current !== cacheKey) { if (known) apply(known, true); else { setItems([]); setCursor(''); setHasMore(false); setCached(false); } }
     scope.current = cacheKey;
-    setLoading(true); setSlow(false); setError(''); setMoreError(false); setMoreLoading(false);
+    setLoading(true); setSlow(false); setError(''); setMoreError(false); setMoreLoading(false); setMoreRecovered(false);
     if (known) requestAnimationFrame(() => ready.current?.());
     const slowTimer = setTimeout(() => { if (id === generation.current) setSlow(true); }, 6000);
     const request = async (refresh = false) => {
       try {
-        const data = await window.hongguo.request<CatalogResult>(path + (refresh && (page === 'discover' || page === 'recommend' || page === 'search' || page === 'rank') ? '&refresh=true' : ''));
+        const data = await window.hongguo.request<CatalogResult>(path + (refresh && (page === 'discover' || page === 'recommend' || page === 'search' || page === 'rank') ? '&refresh=true' : ''), seriesRank ? { timeout: 180000 } : undefined);
         if (id !== generation.current) return;
         apply(data); writeCatalog(cacheKey, data); setError(data.warning || '');
         if (first) { first = false; requestAnimationFrame(() => ready.current?.()); }
@@ -83,9 +91,32 @@ export default function Catalog({ page, query, genre, accountKey, favorites, his
   const loadMore = async () => {
     if (moreLoading || !hasMore) return;
     const id = generation.current; setMoreLoading(true);
+    const commit = (pageData: CatalogResult, recovered = false) => {
+      if (id !== generation.current) return;
+      setItems(current => {
+        const merged = mergeContinuation(current, { items: pageData.items || [], hasMore: !!pageData.hasMore, cursor: pageData.cursor || '' });
+        writeCatalog(cacheKey, { ...pageData, filters: pageData.filters || { groups }, items: merged.items });
+        setHasMore(merged.hasMore); setCursor(merged.cursor);
+        return merged.items;
+      });
+      setError(pageData.warning || ''); setMoreError(false); setMoreRecovered(recovered);
+    };
     try {
-      const data = await window.hongguo.request<CatalogResult>(`${path}&cursor=${encodeURIComponent(cursor)}`);
-      if (id === generation.current) { setItems(current => { const items = [...current, ...data.items.filter(item => !current.some(s => s.id === item.id))]; writeCatalog(cacheKey, { ...data, filters: data.filters || { groups }, items }); return items; }); setHasMore(!!data.hasMore); setCursor(data.cursor || ''); setError(data.warning || ''); setMoreError(false); }
+      let pageData: CatalogResult, recovered = false;
+      try { pageData = await window.hongguo.request<CatalogResult>(`${path}&cursor=${encodeURIComponent(cursor)}`, seriesRank ? { timeout: 180000 } : undefined); }
+      catch (error) {
+        if (!isExpiredCursor(error)) throw error;
+        // The continuation token expired (for example after the window sat
+        // idle). Reload this exact filter/board session and resume one page
+        // from its fresh cursor instead of dropping the user into a retry.
+        // Bypass a cached first page: it may still carry the same dead token.
+        const fresh = await window.hongguo.request<CatalogResult>(path + `${path.includes('?') ? '&' : '?'}refresh=true`, seriesRank ? { timeout: 180000 } : undefined);
+        if (id !== generation.current) return;
+        recovered = true;
+        if (!fresh.cursor) { commit({ ...fresh, items: [], hasMore: false, cursor: '' }, true); return; }
+        pageData = await window.hongguo.request<CatalogResult>(`${path}&cursor=${encodeURIComponent(fresh.cursor)}`, seriesRank ? { timeout: 180000 } : undefined);
+      }
+      commit(pageData, recovered);
     } catch (e) { if (id === generation.current) { setError(message(e)); setMoreError(true); } }
     finally { if (id === generation.current) setMoreLoading(false); }
   };
@@ -98,7 +129,7 @@ export default function Catalog({ page, query, genre, accountKey, favorites, his
   const tabs: { id: RankGenre; title: string }[] = page === 'rank' ? rankOrder.map(id => ({ id, title: rankTitles[id] })) : genres;
   const activeGenre = page === 'rank' ? rankGenre : genre, boards = rankBoards(rankGenre);
   const changeGenre = (value: RankGenre) => {
-    if (page === 'rank') rankPicked.current = value;
+    if (page === 'rank') setRankPicked(value);
     if (value !== 'series') onGenre(value);
   };
   const filterBar = page !== 'search' && <div className="catalog-filter"><div className="genre-tabs" role="tablist" aria-label="作品类型">{tabs.map(g => <button key={g.id} role="tab" aria-selected={activeGenre === g.id} className={activeGenre === g.id ? 'active' : ''} onClick={() => changeGenre(g.id)}>{g.title}</button>)}</div>{page === 'rank' && <div className="chips" role="group" aria-label="排行榜类型">{boards.map(b => <button className={`chip ${selected.board === b.id ? 'active' : ''}`} aria-pressed={selected.board === b.id} key={b.id} onClick={() => changeSelection({ board: b.id })}>{b.title}</button>)}</div>}{(page === 'browse' || filtered) && <div className="chips catalog-sorts" role="group" aria-label="片单排序">{[{ id: 'hot_score', name: '热门' }, { id: 'online_time', name: '最新' }, { id: 'hot_collect', name: '收藏最多' }].map(option => <button key={option.id} className={`chip ${selected.sort === option.id ? 'active' : ''}`} aria-pressed={selected.sort === option.id} onClick={() => changeSelection({ sort: option.id })}>{option.name}</button>)}</div>}</div>;
@@ -118,6 +149,7 @@ export default function Catalog({ page, query, genre, accountKey, favorites, his
       <div className="section-heading"><h2>{page === 'rank' ? <><TrendingUp size={21} />{seriesRank ? `系列剧${boards.find(board => board.id === selected.board)?.title || '推荐榜'}` : '正在热播'}</> : page === 'search' ? <><Search size={21} />相关作品</> : <><Grid2X2 size={20} />{filtered ? activeFilters.map(option => option.name).join(' · ') || '分类作品' : page === 'browse' ? '全部作品' : '值得追的故事'}</>}</h2><span>{visibleItems.length} 部作品{hasMore ? ' · 可继续浏览' : ''}</span></div>
       <div className="series-grid">{visibleItems.map((s, i) => <SeriesCard key={s.id} series={s} index={page === 'rank' ? i : undefined} favorite={ids.has(s.id)} onOpen={() => onOpen(s)} onFavorite={() => onFavorite(s)} />)}</div>
       </>}
+      {moreRecovered && !error && <p className="catalog-recovered" role="status">{page === 'search' ? '搜索结果已更新' : page === 'browse' ? '片单已更新' : '榜单已更新'}，已自动继续加载</p>}
       {error && <div className="catalog-warning" role="status"><span>{visibleItems.length ? '已保留片单。' : ''}{error}</span><button className="btn subtle" onClick={moreError ? loadMore : refresh} disabled={loading || moreLoading}>重试<RefreshCw size={14} /></button></div>}{hasMore && page !== 'discover' && <div className="load-more"><button className="btn secondary" disabled={moreLoading || loading} onClick={loadMore}>{moreLoading ? '正在加载…' : '加载更多故事'}<ArrowRight size={16} /></button></div>}
     </>}
   </div>;

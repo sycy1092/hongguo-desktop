@@ -143,14 +143,16 @@ def create_app(provider, token, media_manager=None, signer_ok=lambda: True):
 
     @app.get("/catalog/rank")
     def rank(board: str = Query("hot", max_length=32), genre: str = Query("short_play", max_length=32),
-             cursor: str = Query("", max_length=80), refresh: bool = Query(False)):
-        return provider.rank(board, genre, cursor, refresh=refresh)
+             cursor: str = Query("", max_length=80), refresh: bool = Query(False),
+             limit: int | None = Query(None, ge=1, le=50)):
+        return provider.rank(board, genre, cursor, refresh=refresh, limit=limit)
 
     @app.get("/catalog/browse")
     def browse(genre: str = Query("short_play", max_length=32), sort: str = Query("hot_score", max_length=32),
                theme: str = Query("", max_length=80), setting: str = Query("", max_length=80),
-               background: str = Query("", max_length=80), cursor: str = Query("", max_length=80)):
-        return provider.browse(genre, sort, theme, setting, background, cursor)
+               background: str = Query("", max_length=80), cursor: str = Query("", max_length=80),
+               refresh: bool = Query(False)):
+        return provider.browse(genre, sort, theme, setting, background, cursor, refresh=refresh)
 
     @app.get("/catalog/filters")
     def filters(genre: str = Query("short_play", max_length=32)):
