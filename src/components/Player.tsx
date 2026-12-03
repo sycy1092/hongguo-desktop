@@ -252,11 +252,14 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
   },[]);
   const targetFor=(data:SeriesDetail,index:number,start=0,quality=latest.current.settings.quality):PlaybackTarget=>({seriesId:data.series.id,episode:index,quality,start,compatible:compatible.current,duration:episodeDurations.current.get(`${data.series.id}:${index}`)||knownDuration(data.episodes.find(item=>item.index===index)?.duration)});
   const target = (index: number, start = 0): PlaybackTarget => targetFor(latest.current.detail,index,start);
+  // 预取按 720P 封顶：慢线路上 5 集整集缓存也不会一次压满带宽或把缓存撑爆。
+  const prefetchQuality=()=>{const preferred=latest.current.settings.quality;return preferred==='auto'||preferred==='1080p'?'720p':preferred;};
+  const prefetchTargets=(indices:number[])=>indices.map(index=>targetFor(latest.current.detail,index,0,prefetchQuality()));
   const prepareSeason=useCallback((destination:SeasonDestination)=>{
     const data=destination.detail,source=destination.result.seriesId,deck=current();
     if(!data||!deck||deck.target.seriesId!==source||!visible.current||!latest.current.isActive||closed.current||!nearEnd(deck))return;
     const wanted=targetFor(data,destination.result.firstEpisode!);
-    if(isLast(deck))mediaPrefetch(window.hongguo).prepare(data.episodes.slice().sort((a,b)=>a.index-b.index).slice(0,5).map(item=>targetFor(data,item.index)));
+    if(isLast(deck))mediaPrefetch(window.hongguo).prepare(prefetchTargets(data.episodes.slice().sort((a,b)=>a.index-b.index).slice(0,5).map(item=>item.index)));
     if(!isLast(deck)){mediaPreload(window.hongguo).prepare(wanted,preloadOwner);return;}
     if(switcher.current?.prepared(wanted)){updateSeason({...seasonRef.current,phase:'ready',error:''});return;}
     const generation=seasonGeneration.current,account=latest.current.accountKey;
@@ -280,7 +283,7 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
   const scheduleNext = useCallback((deck: VideoDeck) => {
     if (!latest.current.isActive || !visible.current||deck.target.seriesId!==latest.current.detail.series.id) return;
     const future=latest.current.detail.episodes.slice().sort((a,b)=>a.index-b.index).filter(item=>item.index>deck.target.episode).slice(0,5);
-    mediaPrefetch(window.hongguo).prepare(future.map(item=>target(item.index)));
+    mediaPrefetch(window.hongguo).prepare(prefetchTargets(future.map(item=>item.index)));
     const next = future[0]?.index;
     if (next !== undefined) {
       // 预热用和起播同一条画质规则，避免同一集被两条会话各下一份。

@@ -10,6 +10,7 @@ from __future__ import annotations
 import gzip
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -28,6 +29,7 @@ HOST = "api5-normal-sinfonlineb.fqnovel.com"
 MAX_BODY = 2 * 1024 * 1024
 SDK_VERSION_DIR = "74332"
 _CORES = {}
+_LOOKUP_LOCK = threading.Lock()
 
 
 class PlaybackV5Error(RuntimeError):
@@ -105,14 +107,19 @@ def _archive_review_marker(data_dir):
 
 
 def lookup(data_dir, context, video, *, allow_download=False, donor=None, timeout=(8, 20)):
-    """Return the raw video_model payload for one video id."""
-    try:
-        return _lookup_once(data_dir, context, video, allow_download=allow_download, donor=donor, timeout=timeout)
-    except PlaybackV5Error as error:
-        if "needs-review" not in str(error):
-            raise
-        _archive_review_marker(data_dir)
-        return _lookup_once(data_dir, context, video, allow_download=allow_download, donor=donor, timeout=timeout)
+    """Return the raw video_model payload for one video id.
+
+    同一时刻只允许一个查询：SDK 会话是独占状态，前台取源和后台预取并发时
+    第二个会拿到 sdk-state-busy。
+    """
+    with _LOOKUP_LOCK:
+        try:
+            return _lookup_once(data_dir, context, video, allow_download=allow_download, donor=donor, timeout=timeout)
+        except PlaybackV5Error as error:
+            if "needs-review" not in str(error):
+                raise
+            _archive_review_marker(data_dir)
+            return _lookup_once(data_dir, context, video, allow_download=allow_download, donor=donor, timeout=timeout)
 
 
 def _lookup_once(data_dir, context, video, *, allow_download=False, donor=None, timeout=(8, 20)):
