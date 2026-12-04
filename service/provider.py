@@ -453,6 +453,23 @@ class Provider:
         except Exception:
             raise ProviderError("UPSTREAM_UNAVAILABLE", f"暂时无法{label}，请稍后重试") from None
 
+    # 刚开机时签名进程可能还没就绪，账号类读取偶发 502；重试一次即可恢复。
+    _TRANSIENT_CODES = frozenset({"UPSTREAM_UNAVAILABLE", "UPSTREAM_TIMEOUT", "HISTORY_UNAVAILABLE",
+                                  "FAVORITES_UNAVAILABLE"})
+
+    def _retry_transient(self, loader, attempts=2, delay=1.2):
+        last = None
+        for index in range(attempts):
+            try:
+                return loader()
+            except ProviderError as error:
+                if error.code not in self._TRANSIENT_CODES:
+                    raise
+                last = error
+                if index + 1 < attempts:
+                    time.sleep(delay)
+        raise last
+
     @staticmethod
     def _genre(genre):
         if genre not in GENRES:
@@ -1053,7 +1070,7 @@ class Provider:
                 raise ProviderError("HISTORY_UNAVAILABLE", "云端历史暂时无法读取，请稍后继续同步")
             return response
         try:
-            response = self.cache.get(key, 15, lambda: self._read("读取历史", read))
+            response = self.cache.get(key, 15, lambda: self._read("读取历史", lambda: self._retry_transient(read)))
         except ProviderError as error:
             if not cursor or error.code == "ACCOUNT_CHANGED":
                 raise
@@ -1121,7 +1138,7 @@ class Provider:
                 raise ProviderError("FAVORITES_UNAVAILABLE", "云端收藏暂时无法读取，请稍后重试")
             return self._list(response.get("items"))
 
-        items = self.cache.get(("favorites", session["uid"], identity), 15, lambda: self._read("读取收藏", read))
+        items = self.cache.get(("favorites", session["uid"], identity), 15, lambda: self._read("读取收藏", lambda: self._retry_transient(read)))
         ensure_current()
         return {"items": items}
 
