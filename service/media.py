@@ -730,8 +730,9 @@ class MediaManager:
         ready = set()
         with self.guard:
             for job in self.jobs.values():
-                if (job.phase == "complete" and job.series_id == sid
-                        and (wanted == "auto" or job.quality == wanted)
+                # 档位是缓存身份的一部分：预取按 720p 切好的集，不能算作 auto 档已就绪，
+                # 否则播放器会按 auto 建会话、对不上缓存又重切一遍。
+                if (job.phase == "complete" and job.series_id == sid and job.quality == wanted
                         and (accept_hevc is None or bool(job.accept_hevc) == accept_hevc)):
                     ready.add(job.episode)
         return sorted(ready)

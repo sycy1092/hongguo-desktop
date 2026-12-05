@@ -7,7 +7,7 @@ import {WindowPlaybackLifecycle} from '../playback/WindowPlaybackLifecycle';
 import { HlsDeckLoader, type VideoDeck } from '../playback/HlsDeck';
 import {PlaybackBufferBudget} from '../playback/BufferBudget';
 import {adjacentEpisode,availablePosition,knownDuration} from '../playback/timeline';
-import {chooseStartQuality,downgrade,type StartChoice} from '../playback/start-quality';
+import {chooseStartQuality,type StartChoice} from '../playback/start-quality';
 import {hardwareHevc} from '../playback/capabilities';
 import {loadWatched,markWatched,saveWatched} from '../watched';
 import {PlaybackEnd} from '../playback/PlaybackEnd';
@@ -186,7 +186,7 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
   // 哪些集已经有本地片源：切过去接近秒开，没有的要先下载 10～20 秒。
   const cachedPreferred=useRef<Set<number>>(new Set()),cachedFallback=useRef<Set<number>>(new Set()),cachedKnown=useRef(false);
   const refreshCached=useCallback(()=>{
-    const seriesId=latest.current.detail.series.id,preferred=latest.current.settings.quality,fallback=downgrade(preferred);
+    const seriesId=latest.current.detail.series.id,preferred=latest.current.settings.quality,fallback=preferred;
     // 按当前解码能力查：解不了 HEVC 时，之前按 HEVC 切好的集不算“已就绪”。
     return hardwareHevc().catch(()=>false).then(hevc=>{
       const acceptHevc=hevc;
@@ -206,7 +206,7 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
   const chooseQuality=useCallback(async(data:SeriesDetail,index:number):Promise<StartChoice>=>{
     const preferred=latest.current.settings.quality;
     if(cachedPreferred.current.has(index))return {quality:preferred,cached:true};
-    if(cachedFallback.current.has(index))return {quality:downgrade(preferred),cached:true};
+    if(cachedFallback.current.has(index))return {quality:preferred,cached:true};
     return chooseStartQuality(window.hongguo,data.series.id,index,preferred);
   },[]);
   const applyTheater=useCallback((next:boolean)=>{
@@ -258,7 +258,7 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
   const targetFor=(data:SeriesDetail,index:number,start=0,quality=latest.current.settings.quality):PlaybackTarget=>({seriesId:data.series.id,episode:index,quality,start,compatible:compatible.current,duration:episodeDurations.current.get(`${data.series.id}:${index}`)||knownDuration(data.episodes.find(item=>item.index===index)?.duration)});
   const target = (index: number, start = 0): PlaybackTarget => targetFor(latest.current.detail,index,start);
   // 预取按 720P 封顶：慢线路上 5 集整集缓存也不会一次压满带宽或把缓存撑爆。
-  const prefetchQuality=()=>{const preferred=latest.current.settings.quality;return preferred==='auto'||preferred==='1080p'?'720p':preferred;};
+  const prefetchQuality=()=>latest.current.settings.quality;
   const prefetchTargets=(indices:number[])=>indices.map(index=>targetFor(latest.current.detail,index,0,prefetchQuality()));
   const prepareSeason=useCallback((destination:SeasonDestination)=>{
     const data=destination.detail,source=destination.result.seriesId,deck=current();
@@ -293,7 +293,7 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
     if (next !== undefined) {
       // 预热用和起播同一条画质规则，避免同一集被两条会话各下一份。
       const preferred = latest.current.settings.quality;
-      const quality = cachedPreferred.current.has(next) ? preferred : downgrade(preferred);
+      const quality = preferred;
       switcher.current?.warm(targetFor(latest.current.detail, next, 0, quality));
     }
     if(nearEnd(deck)){const destination=seasonRef.current.destination;if(destination?.detail)prepareSeason(destination);else if(seasonRef.current.phase==='idle')void lookupSeason();}

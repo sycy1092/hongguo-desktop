@@ -1,8 +1,8 @@
-/** Shared rule for the quality a session should start with.
+/** 起播画质跟随用户设置。
  *
- * The detail page preloads a session before the player mounts, and the player
- * creates its own session when switching. Both must pick the same quality or
- * the same episode gets downloaded twice on a slow link.
+ * 详情页预加载、播放器切集、后台预取必须用同一个档位，否则同一集会被切成两份：
+ * 一份预取、一份播放，用户切过去还是得等。规则很简单——设置是什么就用什么，
+ * 不再自动降档；“要不要现切”只由本地是否已有该档切片决定。
  */
 type Transport = {
   request<T>(path: string, options?: { method?: string; body?: unknown; timeout?: number }): Promise<T>;
@@ -10,19 +10,9 @@ type Transport = {
 
 import { hardwareHevc } from './capabilities';
 
-export const FAST_START_QUALITY = '720p';
-
-export function downgrade(value: string): string {
-  const resolution = Number(/\d+/.exec(value)?.[0] ?? 0);
-  if (!resolution) return FAST_START_QUALITY;
-  if (resolution >= 1080) return '720p';
-  if (resolution >= 720) return '540p';
-  return value;
-}
-
 export interface StartChoice {
   quality: string;
-  /** true 表示这一档在本地已有片源；false 表示要现下，界面才该提示“还没缓存”。 */
+  /** true 表示这一档的切片已在本地（点开即播）；false 表示要现切一次。 */
   cached: boolean;
 }
 
@@ -34,26 +24,13 @@ export async function chooseStartQuality(
 ): Promise<StartChoice> {
   // acceptHevc 的含义是“客户端能接受 HEVC 切片”，要和创建会话时保持一致。
   const acceptHevc = await hardwareHevc();
-  const ready = (quality: string) =>
-    bridge
-      .request<{ ready: boolean }>('/media/probe', {
-        method: 'POST',
-        body: { seriesId, episode, quality, acceptHevc },
-        timeout: 4000,
-      })
-      .then(value => !!value?.ready)
-      .catch(() => false);
-  // 先找本地已有的档位（任何一档都比现下快），再按降档顺序回退。
-  const candidates: string[] = [];
-  let current = preferred;
-  for (let step = 0; step < 3; step += 1) {
-    if (!candidates.includes(current)) candidates.push(current);
-    const next = downgrade(current);
-    if (next === current) break;
-    current = next;
-  }
-  for (const quality of candidates) {
-    if (await ready(quality)) return { quality, cached: true };
-  }
-  return { quality: downgrade(preferred), cached: false };
+  const ready = await bridge
+    .request<{ ready: boolean }>('/media/probe', {
+      method: 'POST',
+      body: { seriesId, episode, quality: preferred, acceptHevc },
+      timeout: 4000,
+    })
+    .then(value => !!value?.ready)
+    .catch(() => false);
+  return { quality: preferred, cached: ready };
 }
