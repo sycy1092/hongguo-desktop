@@ -32,8 +32,8 @@ export async function chooseStartQuality(
   episode: number,
   preferred: string,
 ): Promise<StartChoice> {
-  // 探测的是“这个解码档位下的切片是否就绪”，否则会把 HEVC 切片算成可用而实际播不了。
-  const acceptHevc = !(await hardwareHevc());
+  // acceptHevc 的含义是“客户端能接受 HEVC 切片”，要和创建会话时保持一致。
+  const acceptHevc = await hardwareHevc();
   const ready = (quality: string) =>
     bridge
       .request<{ ready: boolean }>('/media/probe', {

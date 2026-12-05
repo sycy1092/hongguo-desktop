@@ -189,7 +189,7 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
     const seriesId=latest.current.detail.series.id,preferred=latest.current.settings.quality,fallback=downgrade(preferred);
     // 按当前解码能力查：解不了 HEVC 时，之前按 HEVC 切好的集不算“已就绪”。
     return hardwareHevc().catch(()=>false).then(hevc=>{
-      const acceptHevc=!hevc;
+      const acceptHevc=hevc;
       const ask=(quality:string)=>window.hongguo.request<{episodes:number[]}>('/media/cached',{method:'POST',body:{seriesId,quality,acceptHevc}})
         .then(value=>new Set(value.episodes||[])).catch(()=>new Set<number>());
       return Promise.all([ask(preferred),ask(fallback)]);

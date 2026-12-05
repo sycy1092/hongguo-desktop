@@ -331,7 +331,11 @@ export class HlsDeckLoader {
       record(error instanceof Error&&error.name==='AbortError'?'cancel':'failed-before-ready',error instanceof Error&&error.name==='AbortError'?'aborted':'source-failed');
       signal.removeEventListener('abort', abort); void deck.release();
       const hevcFrameStalled=usingHevc&&error instanceof Error&&(error as Error&{code?:string}).code===HEVC_FRAME_TIMEOUT_CODE;
-      if(hevcFrameStalled&&!signal.aborted)target.compatible=true;
+      if(hevcFrameStalled&&!signal.aborted){
+        target.compatible=true;
+        // 探测说能硬解、实际首帧超时：记住这台机器的真实情况，后续预取和播放统一走兼容切片。
+        markHevcBroken();
+      }
       if (!signal.aborted && (hevcFrameStalled || target.compatible && (error as Error).message === '显卡解码暂不可用，正在切换兼容播放')) return this.prepare(index,target,signal,prewarm);
       if(error instanceof Error&&error.name!=='AbortError'){
         const readable=error.message.replace(/^Error invoking remote method (?:'[^'\r\n]+'|"[^"\r\n]+"): (?:Error: )?/, '');
