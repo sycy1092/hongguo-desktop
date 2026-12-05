@@ -61,13 +61,20 @@ export class MediaPrefetch {
     this.entries.set(entry.key,entry);
   }
 
-  /** Keep exactly the requested future episodes warming, at most one task per episode. */
+  /** Keep warming the requested episodes; in-flight work is never cancelled by a window shift.
+   *
+   * 之前窗口一变就把没做完的预取删掉，用户连着切几集时，每一集都在转码中途被取消，
+   * 结果一集都没缓存下来。现在只补新增的，已经开跑的就让它跑完；只有超出上限时才丢最旧的。
+   */
   prepare(targets:Target[]){
     const wanted=new Map(targets.map(target=>[keyOf(target),target]));
+    for(const [key,target] of wanted){if(!this.entries.has(key))this.start(target);}
+    const cap=6;
+    if(this.entries.size<=cap)return;
     for(const [key,entry] of this.entries){
+      if(this.entries.size<=cap)break;
       if(!wanted.has(key)){this.entries.delete(key);void this.release(entry);}
     }
-    for(const [key,target] of wanted){if(!this.entries.has(key))this.start(target);}
   }
 
   clear(){

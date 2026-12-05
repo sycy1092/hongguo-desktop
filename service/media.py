@@ -444,6 +444,10 @@ class MediaManager:
             _media_log(f"[media] source ready ep{job.episode} in {time.monotonic() - started:.1f}s ({source.stat().st_size // 1024} KB)")
             # 整集源已落盘，读容器头即可知道真实总时长；不等待HLS完整编码。
             job.duration = self._source_duration(source, job)
+            # 同一个 key 上次被取消时可能留下 .part 目录；那是我们自己的中间产物，
+            # 直接清掉重建，否则 mkdir 会抛 FileExistsError 让这一集永久失败。
+            if job.directory.exists():
+                shutil.rmtree(job.directory, ignore_errors=True)
             job.directory.mkdir(exist_ok=False)
             (job.directory / "owner").write_text(_OWNER, encoding="ascii")
             command, fallback = self._delivery_command(source, job)

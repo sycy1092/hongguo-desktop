@@ -29,15 +29,18 @@ describe('后五集整集磁盘预缓存',()=>{
     expect(request.mock.calls.filter(([path,options])=>path.startsWith('/media/session/')&&options?.method==='DELETE')).toHaveLength(5);
   });
 
-  it('重复安排同一集不重复创建，改集后取消旧任务',async()=>{
+  it('重复安排同一集不重复创建；换窗口不打断已在跑的任务，clear 才取消',async()=>{
     const request=vi.fn(async(path:string,options:any={})=>{
       if(path==='/media/session')return new Promise(resolve=>setTimeout(()=>resolve({id:'old',phase:'preparing',url:'/old.m3u8'}),10));
       return {id:'old',phase:'preparing',url:'/old.m3u8'};
     });
     const cache=new MediaPrefetch({request},async()=>false);
     cache.prepare([target(2)]);cache.prepare([target(2)]);expect(request).toHaveBeenCalledOnce();
-    cache.prepare([target(3)]);await new Promise(resolve=>setTimeout(resolve,20));
+    cache.prepare([target(3)]);await new Promise(resolve=>setTimeout(resolve,30));
+    // 第 2 集的预取仍在进行，不该因为窗口移动被取消。
+    expect(request.mock.calls.some(([path,options])=>path==='/media/session/old'&&options?.method==='DELETE')).toBe(false);
+    expect(request.mock.calls.some(([path,options])=>path==='/media/session'&&options?.body?.episode===3)).toBe(true);
+    cache.clear();await new Promise(resolve=>setTimeout(resolve,10));
     expect(request.mock.calls.some(([path,options])=>path==='/media/session/old'&&options?.method==='DELETE')).toBe(true);
-    cache.clear();
   });
 });
