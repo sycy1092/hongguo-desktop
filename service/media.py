@@ -119,6 +119,7 @@ class MediaManager:
             shutil.rmtree(path)
 
     def _load_cache(self):
+        pending_sizes = []
         for path in self.root.iterdir():
             if not self._owned(path):
                 continue
@@ -143,13 +144,30 @@ class MediaManager:
                     text = (path / "index.m3u8").read_text(encoding="utf-8")
                     if "#EXT-X-ENDLIST" in text:
                         job.duration = sum(float(value) for value in re.findall(r"^#EXTINF:([0-9.]+),", text, re.MULTILINE))
-                job.size_bytes = self._size(path)
+                job.size_bytes = int(metadata.get("sizeBytes") or 0)
+                if not job.size_bytes:
+                    # 旧缓存没有体积记录：先按 0 载入，交给后台补算，不拖慢启动。
+                    pending_sizes.append(job)
                 job.ready.set()
                 job.done.set()
                 self.jobs[job.key] = job
             except (OSError, ValueError, TypeError, KeyError):
                 continue
         self._prune()
+        if pending_sizes:
+            # 旧缓存目录没有体积字段：后台补算并写回，不阻塞启动。
+            def backfill():
+                for job in pending_sizes:
+                    try:
+                        size = self._size(job.directory)
+                        job.size_bytes = size
+                        metadata = json.loads((job.directory / "complete.json").read_text(encoding="utf-8"))
+                        if isinstance(metadata, dict):
+                            metadata["sizeBytes"] = int(size)
+                            (job.directory / "complete.json").write_text(json.dumps(metadata), encoding="utf-8")
+                    except (OSError, ValueError, TypeError):
+                        pass
+            threading.Thread(target=backfill, name="media-cache-sizes", daemon=True).start()
 
     @staticmethod
     def _identity(series_id, episode, quality, start):
@@ -450,6 +468,15 @@ class MediaManager:
                     job.size_bytes = size_bytes
                     job.phase = "complete"
                     job.accessed = time.time()
+                    # 把体积写进 complete.json：下次启动直接读，不必再遍历每个片段目录
+                    # （上千个缓存目录逐个统计在带杀软扫描的机器上要几十秒）。
+                    try:
+                        metadata = json.loads((destination / "complete.json").read_text(encoding="utf-8"))
+                        if isinstance(metadata, dict):
+                            metadata["sizeBytes"] = int(size_bytes)
+                            (destination / "complete.json").write_text(json.dumps(metadata), encoding="utf-8")
+                    except (OSError, ValueError, TypeError):
+                        pass
                     return
             # 等待期间不占管理锁，manifest可继续读取，取消可以立即生效。
             if job.stop.wait(min(0.05, max(0, deadline - time.monotonic()))):
