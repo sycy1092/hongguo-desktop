@@ -61,6 +61,7 @@ class _Job:
     process: object = None
     future: object = None
     accept_hevc: bool = False
+    prefetch: bool = False
     delivery: str = ""
     video_codec: str = ""
     size_bytes: int = 0
@@ -95,7 +96,11 @@ class MediaManager:
         self.sessions = {}
         self.closed = False
         self.pending = 0
-        self.process_slot = threading.BoundedSemaphore(1)
+        self.process_slot = threading.BoundedSemaphore(1)  # 兼容旧状态字段，不再用于排序
+        self.render_cond = threading.Condition()
+        self.render_owner = None
+        self.render_waiting_foreground = 0
+        self.preempt_prefetch = threading.Event()
         self.max_pending = max(1, int(max_pending))
         self.limit = max(1, int(cache_bytes))
         try:
@@ -207,7 +212,8 @@ class MediaManager:
             if job is None:
                 if self.pending >= self.max_pending:
                     raise MediaBusy("媒体队列已满，请稍后重试")
-                job = _Job(key, sid, episode, quality, self.root / (key + ".part"), accept_hevc=accept_hevc)
+                job = _Job(key, sid, episode, quality, self.root / (key + ".part"), accept_hevc=accept_hevc,
+                           prefetch=bool(prefetch))
                 self.jobs[key] = job
                 self.pending += 1
                 job.future = self.pool.submit(self._run, job)
@@ -296,17 +302,22 @@ class MediaManager:
             except OSError:
                 pass
 
-    def _command(self, source, directory):
+    def _command(self, source, directory, encoder=None):
+        encode = encoder or ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-threads", "2", "-pix_fmt", "yuv420p"]
         return [self.ffmpeg_path, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 "-threads", "2", "-filter_threads", "1",
-                "-i", source.as_posix(), "-map", "0:v:0", "-map", "0:a?",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-threads", "2",
-                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+                "-i", source.as_posix(), "-map", "0:v:0", "-map", "0:a?", *encode,
+                "-c:a", "aac", "-b:a", "128k", "-ac", "2",
                 "-force_key_frames", "expr:gte(t,n_forced*2)", "-sc_threshold", "0",
                 "-hls_time", "2", "-hls_list_size", "0", "-hls_playlist_type", "event",
                 "-hls_segment_type", "fmp4", "-hls_fmp4_init_filename", "init.mp4",
                 "-hls_segment_filename", (directory / "seg%06d.m4s").as_posix(),
                 "-hls_flags", "independent_segments+temp_file", (directory / "index.m3u8").as_posix()]
+
+    # 软件编码兜底：Intel 核显走 QSV 先试，失败（驱动不支持等）再退回 libx264。
+    SOFTWARE_ENCODER = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-threads", "2", "-pix_fmt", "yuv420p"]
+    HARDWARE_ENCODER = ["-c:v", "h264_qsv", "-preset", "faster", "-global_quality", "26",
+                        "-look_ahead", "0", "-async_depth", "4", "-pix_fmt", "nv12"]
 
     def _delivery_command(self, source, job):
         # Hardware HEVC support is checked by the actual renderer, never guessed from a CPU name.
@@ -323,36 +334,99 @@ class MediaManager:
         copy_video = pixel_format == "yuv420p" and (codec == "h264" or codec == "hevc" and job.accept_hevc)
         job.delivery = "remux" if copy_video else "transcode"
         job.video_codec = codec if copy_video else "h264"
-        command = self._command(source, job.directory)
         if copy_video:
+            command = self._command(source, job.directory)
             start, end = command.index("-c:v"), command.index("-hls_time")
             options = ["-c:v", "copy"]
             if codec == "hevc": options.extend(["-tag:v", "hvc1"])
             options.extend(["-c:a", "copy"] if audio in ("", "aac") else ["-c:a", "aac", "-b:a", "128k", "-ac", "2"])
             command[start:end] = options
-        return command
+            return command, None
+        # 转码：先试核显 QSV，失败再用软件编码重来一次。
+        return (self._command(source, job.directory, self.HARDWARE_ENCODER),
+                self._command(source, job.directory, self.SOFTWARE_ENCODER))
 
-    def _render(self, job, command):
-        # Downloads can overlap. Only one conversion owns decoder/encoder memory at a time.
-        while not self.process_slot.acquire(timeout=.05):
-            if job.stop.is_set(): raise MediaCancelled()
+    def _render(self, job, command, fallback=None):
+        # 下载可以并行；解码/编码只允许一个进程。前台切集优先，预取让路，
+        # 否则用户切到已缓存的集也要排在 5 集预取后面等几十秒。
+        self._acquire_render(job)
         try:
             if job.stop.is_set(): raise MediaCancelled()
-            with (job.directory / "encode.log").open("wb") as errors:
-                process = subprocess.Popen(command, cwd=job.directory,
-                                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
-                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                                           | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
-                with self.guard: job.process = process
-                while process.poll() is None:
-                    if job.stop.wait(.05):
-                        self._terminate(process)
-                        raise MediaCancelled()
-                    self._mark_ready(job)
-                if job.stop.is_set(): raise MediaCancelled()
-                if process.returncode != 0: raise RuntimeError("视频转换失败")
+            if self._encode(job, command) and fallback is not None:
+                _media_log(f"[media] qsv failed ep{job.episode}, falling back to libx264")
+                self._clear_output(job.directory)
+                self._encode(job, fallback)
+            if job.stop.is_set(): raise MediaCancelled()
         finally:
-            self.process_slot.release()
+            self._release_render(job)
+
+    def _encode(self, job, command):
+        with (job.directory / "encode.log").open("wb") as errors:
+            process = subprocess.Popen(command, cwd=job.directory,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                                       | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+            with self.guard: job.process = process
+            while process.poll() is None:
+                # 前台有集在等时，正在跑的预取转码立刻让位：被杀掉的只是后台预热，
+                # 用户切集不用再等它转完（约 8～16 秒）。
+                if job.prefetch and self.preempt_prefetch.is_set():
+                    self._terminate(process)
+                    with self.guard: job.process = None
+                    raise MediaCancelled()
+                if job.stop.wait(.05):
+                    self._terminate(process)
+                    raise MediaCancelled()
+                self._mark_ready(job)
+            if job.stop.is_set(): raise MediaCancelled()
+            with self.guard: job.process = None
+            if process.returncode == 0:
+                return False
+            if (job.directory / "index.m3u8").is_file():
+                raise RuntimeError("视频转换失败")
+            return True
+
+    @staticmethod
+    def _clear_output(directory):
+        for name in ("index.m3u8", "init.mp4"):
+            try:
+                (directory / name).unlink(missing_ok=True)
+            except OSError:
+                pass
+        for segment in directory.glob("seg*.m4s"):
+            try:
+                segment.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _acquire_render(self, job):
+        foreground = not job.prefetch
+        with self.render_cond:
+            if foreground:
+                self.render_waiting_foreground += 1
+                # 已经有一个预取转码在跑：让它立刻停下，别让用户等它转完。
+                owner = self.render_owner
+                if owner is not None and owner.prefetch:
+                    self.preempt_prefetch.set()
+            try:
+                while True:
+                    if job.stop.is_set():
+                        raise MediaCancelled()
+                    if self.render_owner is None and (foreground or self.render_waiting_foreground == 0):
+                        if foreground:
+                            self.preempt_prefetch.clear()
+                        self.render_owner = job
+                        return
+                    self.render_cond.wait(.05)
+            finally:
+                if foreground:
+                    self.render_waiting_foreground -= 1
+
+    def _release_render(self, job):
+        with self.render_cond:
+            if self.render_owner is job:
+                self.render_owner = None
+            self.render_cond.notify_all()
 
     def _run(self, job):
         source = None
@@ -372,7 +446,8 @@ class MediaManager:
             job.duration = self._source_duration(source, job)
             job.directory.mkdir(exist_ok=False)
             (job.directory / "owner").write_text(_OWNER, encoding="ascii")
-            self._render(job, self._delivery_command(source, job))
+            command, fallback = self._delivery_command(source, job)
+            self._render(job, command, fallback)
             manifest = job.directory / "index.m3u8"
             text = manifest.read_text(encoding="utf-8")
             if "#EXT-X-ENDLIST" not in text or not self._mark_ready(job):

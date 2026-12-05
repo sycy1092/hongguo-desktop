@@ -259,7 +259,7 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
     const data=destination.detail,source=destination.result.seriesId,deck=current();
     if(!data||!deck||deck.target.seriesId!==source||!visible.current||!latest.current.isActive||closed.current||!nearEnd(deck))return;
     const wanted=targetFor(data,destination.result.firstEpisode!);
-    if(isLast(deck))mediaPrefetch(window.hongguo).prepare(prefetchTargets(data.episodes.slice().sort((a,b)=>a.index-b.index).slice(0,5).map(item=>item.index)));
+    if(isLast(deck))mediaPrefetch(window.hongguo).prepare(prefetchTargets(data.episodes.slice().sort((a,b)=>a.index-b.index).slice(0,3).map(item=>item.index)));
     if(!isLast(deck)){mediaPreload(window.hongguo).prepare(wanted,preloadOwner);return;}
     if(switcher.current?.prepared(wanted)){updateSeason({...seasonRef.current,phase:'ready',error:''});return;}
     const generation=seasonGeneration.current,account=latest.current.accountKey;
@@ -282,7 +282,7 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
   },[updateSeason,rememberDetail,prepareSeason]);
   const scheduleNext = useCallback((deck: VideoDeck) => {
     if (!latest.current.isActive || !visible.current||deck.target.seriesId!==latest.current.detail.series.id) return;
-    const future=latest.current.detail.episodes.slice().sort((a,b)=>a.index-b.index).filter(item=>item.index>deck.target.episode).slice(0,5);
+    const future=latest.current.detail.episodes.slice().sort((a,b)=>a.index-b.index).filter(item=>item.index>deck.target.episode).slice(0,3);
     mediaPrefetch(window.hongguo).prepare(prefetchTargets(future.map(item=>item.index)));
     const next = future[0]?.index;
     if (next !== undefined) {
