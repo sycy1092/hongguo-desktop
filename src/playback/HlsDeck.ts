@@ -2,7 +2,7 @@ import Hls from 'hls.js';
 import type { MediaSession, NativeBridge } from '../../shared/contracts';
 import type { PlaybackTarget, PreparedDeck } from './SeamlessSwitcher';
 import {episodeDuration} from './timeline';
-import {hardwareHevc} from './capabilities';
+import {hardwareHevc,markHevcBroken} from './capabilities';
 import {mediaPreload} from './MediaPreload';
 import {MediaSessionLease,MediaSessionRecoveryError,MediaSessionTaskError,MediaSessionNeedsRecoveryError} from './MediaSessionLease';
 import {PlaybackCheckpoint} from './PlaybackCheckpoint';
@@ -242,6 +242,9 @@ export class HlsDeckLoader {
             }
             if (data.type === Hls.ErrorTypes.MEDIA_ERROR && acceptHevc) {
               target.compatible = true;
+              // 这台机器实际解不了 HEVC：记下来，之后的预取和播放都直接用兼容转码，
+              // 避免预取按 HEVC 切片、播放又要 H.264 切片，同一集切两遍。
+              markHevcBroken();
               if (!settled) finish(new Error('显卡解码暂不可用，正在切换兼容播放'));
               else notifyFatal('显卡解码暂不可用，正在切换兼容播放','decode-error');
             }

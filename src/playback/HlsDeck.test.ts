@@ -22,14 +22,14 @@ vi.mock('hls.js', () => {
   }
   return { default: FakeHls };
 });
-vi.mock('./capabilities', () => ({ hardwareHevc: vi.fn(async () => false) }));
+vi.mock('./capabilities', () => ({ hardwareHevc: vi.fn(async () => false), markHevcBroken: vi.fn() }));
 import Hls from 'hls.js';
 import type { MediaSession, NativeBridge } from '../../shared/contracts';
 import { hardwareHevc } from './capabilities';
 import { HlsDeckLoader } from './HlsDeck';
 import type { VideoDeck } from './HlsDeck';
 
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.mocked(hardwareHevc).mockReset().mockResolvedValue(false); (Hls as any).instances = []; });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.mocked(hardwareHevc).mockReset().mockResolvedValue(false); (Hls as any).instances = []; try { localStorage.clear(); } catch { /* 无存储环境 */ } });
 
 describe('playlist buffer updates after preparation', () => {
   it('settled EVENT updates keep notifying with generated edges and final duration without reprime', async () => {

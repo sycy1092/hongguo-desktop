@@ -713,9 +713,34 @@ class MediaManager:
         self._prune()
 
 
-    def cached_episodes(self, series_id, quality="auto"):
-        lookup = getattr(self.provider, "cached_episodes", None)
-        return lookup(series_id, quality) if callable(lookup) else []
+    def cached_episodes(self, series_id, quality="auto", accept_hevc=None):
+        """已经切好的 HLS 集：这些才是真正点开就能播的（源 mp4 在本地不代表能秒开）。
+
+        accept_hevc 传入时按解码能力过滤：这台机器解不了 HEVC，之前按 HEVC 切好的集
+        对现在的播放器来说不可用，不该显示成“已就绪”。
+        """
+        sid = str(series_id)
+        if not re.fullmatch(r"[0-9]{8,24}", sid):
+            raise ValueError("剧集标识不合法")
+        wanted = str(quality or "auto").lower()
+        if wanted not in _QUALITIES:
+            raise ValueError("清晰度不合法")
+        if accept_hevc is not None and not isinstance(accept_hevc, bool):
+            raise ValueError("解码能力参数不合法")
+        ready = set()
+        with self.guard:
+            for job in self.jobs.values():
+                if (job.phase == "complete" and job.series_id == sid
+                        and (wanted == "auto" or job.quality == wanted)
+                        and (accept_hevc is None or bool(job.accept_hevc) == accept_hevc)):
+                    ready.add(job.episode)
+        return sorted(ready)
+
+    def hls_ready(self, series_id, episode, quality="auto", accept_hevc=None):
+        try:
+            return int(episode) in self.cached_episodes(series_id, quality, accept_hevc)
+        except (ValueError, TypeError):
+            return False
 
     def prefetch(self, series_id, episode, quality="auto"):
         warm = getattr(self.provider, "prefetch", None)
@@ -738,12 +763,22 @@ def mount_media(app, manager):
     @app.post("/media/cached")
     def cached_episodes(body: dict = Body(...)):
         try:
-            return {"episodes": manager.cached_episodes(body.get("seriesId"), body.get("quality", "auto"))}
+            return {"episodes": manager.cached_episodes(body.get("seriesId"), body.get("quality", "auto"),
+                                                        body.get("acceptHevc"))}
         except (ValueError, TypeError) as error:
             raise HTTPException(400, str(error)) from None
 
     @app.post("/media/probe")
     def probe_source(body: dict = Body(...)):
+        try:
+            return {"ready": manager.hls_ready(body.get("seriesId"), body.get("episode"), body.get("quality", "auto"),
+                                               body.get("acceptHevc"))}
+        except (ValueError, TypeError) as error:
+            raise HTTPException(400, str(error)) from None
+
+    # 源 mp4 是否已在本地（预取/取源诊断用，不代表能立即播放）。
+    @app.post("/media/source")
+    def source_ready(body: dict = Body(...)):
         try:
             return {"ready": manager.source_ready(body.get("seriesId"), body.get("episode"), body.get("quality", "auto"))}
         except (ValueError, TypeError) as error:

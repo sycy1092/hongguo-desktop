@@ -8,6 +8,8 @@ type Transport = {
   request<T>(path: string, options?: { method?: string; body?: unknown; timeout?: number }): Promise<T>;
 };
 
+import { hardwareHevc } from './capabilities';
+
 export const FAST_START_QUALITY = '720p';
 
 export function downgrade(value: string): string {
@@ -30,11 +32,13 @@ export async function chooseStartQuality(
   episode: number,
   preferred: string,
 ): Promise<StartChoice> {
+  // 探测的是“这个解码档位下的切片是否就绪”，否则会把 HEVC 切片算成可用而实际播不了。
+  const acceptHevc = !(await hardwareHevc());
   const ready = (quality: string) =>
     bridge
       .request<{ ready: boolean }>('/media/probe', {
         method: 'POST',
-        body: { seriesId, episode, quality },
+        body: { seriesId, episode, quality, acceptHevc },
         timeout: 4000,
       })
       .then(value => !!value?.ready)

@@ -8,6 +8,7 @@ import { HlsDeckLoader, type VideoDeck } from '../playback/HlsDeck';
 import {PlaybackBufferBudget} from '../playback/BufferBudget';
 import {adjacentEpisode,availablePosition,knownDuration} from '../playback/timeline';
 import {chooseStartQuality,downgrade,type StartChoice} from '../playback/start-quality';
+import {hardwareHevc} from '../playback/capabilities';
 import {loadWatched,markWatched,saveWatched} from '../watched';
 import {PlaybackEnd} from '../playback/PlaybackEnd';
 import {PlaybackTrace} from '../playback/PlaybackTrace';
@@ -186,9 +187,13 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
   const cachedPreferred=useRef<Set<number>>(new Set()),cachedFallback=useRef<Set<number>>(new Set()),cachedKnown=useRef(false);
   const refreshCached=useCallback(()=>{
     const seriesId=latest.current.detail.series.id,preferred=latest.current.settings.quality,fallback=downgrade(preferred);
-    const ask=(quality:string)=>window.hongguo.request<{episodes:number[]}>('/media/cached',{method:'POST',body:{seriesId,quality}})
-      .then(value=>new Set(value.episodes||[])).catch(()=>new Set<number>());
-    return Promise.all([ask(preferred),ask(fallback)]).then(([first,second])=>{
+    // 按当前解码能力查：解不了 HEVC 时，之前按 HEVC 切好的集不算“已就绪”。
+    return hardwareHevc().catch(()=>false).then(hevc=>{
+      const acceptHevc=!hevc;
+      const ask=(quality:string)=>window.hongguo.request<{episodes:number[]}>('/media/cached',{method:'POST',body:{seriesId,quality,acceptHevc}})
+        .then(value=>new Set(value.episodes||[])).catch(()=>new Set<number>());
+      return Promise.all([ask(preferred),ask(fallback)]);
+    }).then(([first,second])=>{
       if(!mounted.current||latest.current.detail.series.id!==seriesId)return;
       cachedPreferred.current=first;cachedFallback.current=second;cachedKnown.current=true;
       setCachedEpisodes(new Set([...first,...second]));
