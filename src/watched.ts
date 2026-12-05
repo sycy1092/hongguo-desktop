@@ -3,7 +3,9 @@
  * The upstream list only tells us the latest episode per series, so watched
  * episodes are remembered on this machine (per series, capped and sorted).
  */
-const PREFIX = 'watched:';
+// v2：旧版按「1..当前集」整段写入，会把整部剧都标成已播放；换键让旧数据失效，
+// 之后只记录真正播过的集。
+const PREFIX = 'watched2:';
 const LIMIT = 4000;
 
 export function watchedKey(seriesId: string): string {

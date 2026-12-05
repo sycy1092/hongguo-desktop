@@ -167,16 +167,12 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
   useEffect(()=>{
     const seriesId=latest.current.detail.series.id;
     setWatched(new Set(loadWatched(seriesId)));
-    // 历史进度只用来看「之前看过多少集」，比对着补上标记。
+    // 历史进度只补当前这一集：以前按 1..N 全标，跨集跳着看时会给整部剧打满勾。
     void window.hongguo.getLibrary().then(library=>{
       if(!mounted.current)return;
       const row=library.history.find(item=>item.series.id===seriesId);
-      if(!row||!Number.isInteger(row.episode))return;
-      setWatched(previous=>{
-        const seeded=new Set(previous);
-        for(let index=1;index<=Math.min(row.episode,100000);index+=1)seeded.add(index);
-        return new Set(saveWatched(seriesId,[...seeded]));
-      });
+      if(!row||!Number.isInteger(row.episode)||row.episode<1)return;
+      setWatched(previous=>new Set(markWatched(seriesId,row.episode,previous)));
     }).catch(()=>{});
   },[detail.series.id]);
   const rememberWatched=useCallback((index:number)=>{
