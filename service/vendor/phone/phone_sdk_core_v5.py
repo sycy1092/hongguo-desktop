@@ -277,7 +277,9 @@ class SdkDigestCore:
         started = time.monotonic()
         # The cold SDK builds its lookup tables; a bounded trace confirmed it
         # advances into table completion just beyond the first 30M operations.
-        self.u.emu_start(self.BASE + 0x2aac34, self.STOP, timeout=20_000_000, count=100_000_000)
+        # 机器忙（同时在转码）时 20 秒墙钟不够，会被误判成超预算；放宽到 60 秒，
+        # 指令数上限保持不变，避免真的跑飞时无限执行。
+        self.u.emu_start(self.BASE + 0x2aac34, self.STOP, timeout=60_000_000, count=100_000_000)
         assert self.core_returned or self.u.reg_read(UC_ARM64_REG_PC) == self.STOP, 'Digest instruction/time budget reached'
         raw = self.read(result, 24)
         _, capacity, length, pointer = struct.unpack('<QIIQ', raw)

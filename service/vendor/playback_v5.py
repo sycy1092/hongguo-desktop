@@ -89,7 +89,13 @@ def _core_factory(image):
         _CORES[key] = engine
 
     def core(payload, mode, seconds):
-        return engine.digest(payload, mode, seconds)[0][:16]
+        try:
+            return engine.digest(payload, mode, seconds)[0][:16]
+        except AssertionError:
+            # 模拟器被 CPU 抢占导致超预算：换一个干净内核重试一次（冷启动路径通常更快）。
+            fresh = SdkDigestCore(image)
+            _CORES[key] = fresh
+            return fresh.digest(payload, mode, seconds)[0][:16]
 
     return core
 

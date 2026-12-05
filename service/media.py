@@ -319,7 +319,9 @@ class MediaManager:
                 "-hls_flags", "independent_segments+temp_file", (directory / "index.m3u8").as_posix()]
 
     # 软件编码兜底：Intel 核显走 QSV 先试，失败（驱动不支持等）再退回 libx264。
-    SOFTWARE_ENCODER = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-threads", "2", "-pix_fmt", "yuv420p"]
+    # 软件编码参数：ultrafast + 多线程在 1080P 上比 veryfast/2 线程快约一倍，
+    # 代价是切片更大（缓存 4GB 仍能放两三百集），换来切集等待短一半。
+    SOFTWARE_ENCODER = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "24", "-threads", "4", "-pix_fmt", "yuv420p"]
     HARDWARE_ENCODER = ["-c:v", "h264_qsv", "-preset", "faster", "-global_quality", "26",
                         "-look_ahead", "0", "-async_depth", "4", "-pix_fmt", "nv12"]
 
@@ -346,9 +348,9 @@ class MediaManager:
             options.extend(["-c:a", "copy"] if audio in ("", "aac") else ["-c:a", "aac", "-b:a", "128k", "-ac", "2"])
             command[start:end] = options
             return command, None
-        # 转码：先试核显 QSV，失败再用软件编码重来一次。
-        return (self._command(source, job.directory, self.HARDWARE_ENCODER),
-                self._command(source, job.directory, self.SOFTWARE_ENCODER))
+        # 只走软件编码：核显 QSV 的切片在这台机器的播放器里会报 decode-error，
+        # 表现为“一直缓冲中”。软件编码慢一点，但能稳定播。
+        return self._command(source, job.directory, self.SOFTWARE_ENCODER), None
 
     def _render(self, job, command, fallback=None):
         # 下载可以并行；解码/编码只允许一个进程。前台切集优先，预取让路，
