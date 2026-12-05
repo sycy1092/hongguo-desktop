@@ -33,7 +33,9 @@ export default function Discovery({ items, genre, history, favorites, reload, on
     setBoards({ genre, hot: cachedBoard('hot', genre), new: cachedBoard('new', genre) });
     const timer = setTimeout(() => {
       for (const board of ['hot', 'new'] as const) {
-        void window.hongguo.request<CatalogResult>(keyFor(board, genre), { timeout: 40000 }).then(data => {
+        // 点刷新（reload 递增）时强制绕过上游缓存，否则两块榜单会一直显示旧内容。
+        const path = keyFor(board, genre) + (reload ? '&refresh=true' : '');
+        void window.hongguo.request<CatalogResult>(path, { timeout: 40000 }).then(data => {
           if (cancelled) return;
           if (data.items?.length) writeCatalog(keyFor(board, genre), data);
           setBoards(old => old.genre !== genre ? old : { ...old, [board]: { items: data.items?.length ? data.items : old[board].items, loading: false, error: data.warning || '' } });

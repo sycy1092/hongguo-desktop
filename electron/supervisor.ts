@@ -29,7 +29,7 @@ export class Supervisor {
   private requestGeneration=0;
 
   constructor(private root: string, private runtime: string, private data: string, options: SupervisorOptions = {}) {
-    this.startupTimeoutMs = options.startupTimeoutMs ?? 65000;
+    this.startupTimeoutMs = options.startupTimeoutMs ?? 180000;
     this.shutdownTimeoutMs = options.shutdownTimeoutMs ?? 5000;
     this.killTimeoutMs = options.killTimeoutMs ?? 5000;
     this.diagnostic=options.diagnostic;
