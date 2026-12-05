@@ -193,6 +193,10 @@ class MediaManager:
         sid, episode, quality = self._identity(series_id, episode, quality, start)
         if not isinstance(accept_hevc, bool):
             raise ValueError("解码能力参数不合法")
+        if prefetch:
+            # 预取只把整集源 mp4 拉到本地，不占转码位：转码是串行的，预取一多就会把
+            # 用户真正切集挤到队列后面，反而更卡。切片等用户真的切过去时再切一次。
+            return self.warm(sid, episode, quality)
         # 从零处理整集，拖动/回看由 HLS 客户端完成，起播位置不拆出第二份缓存。
         profile = ":hevc" if accept_hevc else ""
         key = hashlib.sha256(f"{_OWNER}:{sid}:{episode}:{quality}{profile}".encode()).hexdigest()
@@ -751,6 +755,12 @@ class MediaManager:
         warm = getattr(self.provider, "prefetch", None)
         return bool(warm(series_id, episode, quality)) if callable(warm) else False
 
+    def warm(self, series_id, episode, quality="auto"):
+        """只把源 mp4 拉到本地，返回一个“已完成”的预热会话（没有切片，也不占转码位）。"""
+        started = bool(self.prefetch(series_id, episode, quality))
+        return {"id": "warm-" + uuid.uuid4().hex, "phase": "complete", "warming": True,
+                "started": started, "url": "", "duration": 0, "seriesId": series_id, "episode": episode}
+
     def source_ready(self, series_id, episode, quality="auto"):
         check = getattr(self.provider, "source_ready", None)
         return bool(check(series_id, episode, quality)) if callable(check) else False
@@ -810,6 +820,9 @@ def mount_media(app, manager):
 
     @app.get("/media/session/{identifier}")
     def get_session(identifier: str, request: Request):
+        # 预热会话没有切片，客户端把它当作已完成、随后释放即可。
+        if identifier.startswith("warm-"):
+            return {"id": identifier, "phase": "complete", "warming": True, "url": ""}
         try:
             return manager.get(identifier, str(request.base_url))
         except KeyError:
@@ -818,6 +831,8 @@ def mount_media(app, manager):
 
     @app.delete("/media/session/{identifier}")
     def cancel_session(identifier: str):
+        if identifier.startswith("warm-"):
+            return {"id": identifier, "phase": "cancelled"}
         try:
             return manager.cancel(identifier)
         except KeyError:
