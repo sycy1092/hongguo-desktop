@@ -2,7 +2,7 @@ import Hls from 'hls.js';
 import type { MediaSession, NativeBridge } from '../../shared/contracts';
 import type { PlaybackTarget, PreparedDeck } from './SeamlessSwitcher';
 import {episodeDuration} from './timeline';
-import {hardwareHevc,markHevcBroken} from './capabilities';
+import {hardwareHevc,markHevcBroken,markHevcVerified} from './capabilities';
 import {mediaPreload} from './MediaPreload';
 import {MediaSessionLease,MediaSessionRecoveryError,MediaSessionTaskError,MediaSessionNeedsRecoveryError} from './MediaSessionLease';
 import {PlaybackCheckpoint} from './PlaybackCheckpoint';
@@ -203,7 +203,10 @@ export class HlsDeckLoader {
         // A priming play rejection/frame can arrive after presentation or slot
         // reuse. Only the unfinished preparation still owns permission to pause.
         const ownsPriming=()=>!settled&&!released&&!signal.aborted&&this.decks.get(index)===deck;
-        const decoded=()=>{if(!ownsPriming())return;frameDecoded=true;video.pause();finishWhenReady();};
+        const decoded=()=>{if(!ownsPriming())return;frameDecoded=true;
+          // 真解出了首帧并且确实是 HEVC：记住这台机器可以直通，之后不用再转码。
+          if(usingHevc)markHevcVerified();
+          video.pause();finishWhenReady();};
         const fallback=()=>{if(!ownsPriming())return;if(video.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA)decoded();else priming=false;};
         const ready = () => {
           const complete=engine?.levels[engine.currentLevel]?.details?.live===false;
