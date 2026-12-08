@@ -20,32 +20,36 @@ const setup=(answer:unknown)=>{
   return decodingInfo;
 };
 
-it('没有实际解码验证记录时不直通 HEVC，即使能力探测说支持',async()=>{
+it('能力满足就允许多尝试直通（探测不可信由失败记忆兜底）',async()=>{
   setup({supported:true,smooth:true,powerEfficient:true});
+  const {hardwareHevc}=await import('./capabilities');
+  expect(await hardwareHevc()).toBe(true);
+});
+
+it('能力不满足时不直通',async()=>{
+  setup({supported:true,smooth:true,powerEfficient:false});
   const {hardwareHevc}=await import('./capabilities');
   expect(await hardwareHevc()).toBe(false);
 });
 
-it('验证过且能力满足时才直通，且同一渲染器只检测一次',async()=>{
+it('同一渲染器只检测一次',async()=>{
   const detect=setup({supported:true,smooth:true,powerEfficient:true});
-  const {hardwareHevc,markHevcVerified}=await import('./capabilities');
-  markHevcVerified();
+  const {hardwareHevc}=await import('./capabilities');
   expect(await Promise.all([hardwareHevc(),hardwareHevc()])).toEqual([true,true]);
   expect(detect).toHaveBeenCalledOnce();
 });
 
-it('解码失败会撤掉验证记录，回到兼容切片',async()=>{
+it('解码失败后本版本内不再直通，首帧成功可恢复',async()=>{
   setup({supported:true,smooth:true,powerEfficient:true});
-  const {hardwareHevc,markHevcVerified,markHevcBroken}=await import('./capabilities');
-  markHevcVerified();
-  expect(await hardwareHevc()).toBe(true);
+  const {hardwareHevc,markHevcBroken,markHevcVerified}=await import('./capabilities');
   markHevcBroken();
   expect(await hardwareHevc()).toBe(false);
+  markHevcVerified();
+  expect(await hardwareHevc()).toBe(true);
 });
 
 it('检测异常安全回退到兼容转码',async()=>{
   setup(null).mockRejectedValue(new Error('driver unavailable'));
-  const {hardwareHevc,markHevcVerified}=await import('./capabilities');
-  markHevcVerified();
+  const {hardwareHevc}=await import('./capabilities');
   expect(await hardwareHevc()).toBe(false);
 });
