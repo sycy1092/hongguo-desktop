@@ -441,3 +441,6 @@ kbd { font:inherit; }
 .app-topnav .playback-page:has(.player-theater){width:100%;max-width:none;padding:0;margin:0}
 .app-topnav:has(.playback-page:not([hidden]) .player-theater) .app-header{display:none}
 .app-topnav:has(.playback-page:not([hidden]) .player-theater) .content-scroll{overflow:hidden}
+
+.playback-mode{font-size:12px;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,.08);color:var(--muted);white-space:nowrap}
+.playback-mode.ok{background:rgba(92,201,138,.16);color:#7fe0a6}

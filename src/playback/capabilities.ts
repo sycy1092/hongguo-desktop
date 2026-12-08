@@ -9,8 +9,11 @@
 const BROKEN = 'hevc-broken-version';
 let cached: Promise<boolean> | undefined;
 
+import { APP_VERSION } from '../../shared/meta';
+
 function currentBuild(): string {
-  return String((globalThis as { hongguoVersion?: string }).hongguoVersion ?? 'unknown');
+  // 客户端版本号：升级后要重新试探一次 HEVC，所以记录必须跟版本绑定。
+  return String(APP_VERSION || 'unknown');
 }
 
 function brokenForCurrentBuild(): boolean {
