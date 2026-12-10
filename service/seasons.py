@@ -214,6 +214,9 @@ def _cell_member(row):
     index = _integer(row.get("season_index"))
     if not _ID.fullmatch(sid) or not index:
         return None
+    # 未上线的一季没有集数，留着只会让后续去读详情并失败。
+    if _integer(row.get("episode_cnt")) <= 0:
+        return None
     heat = ""
     for item in row.get("sub_title_list") or []:
         if isinstance(item, dict) and _integer(item.get("data_type")) == 27:

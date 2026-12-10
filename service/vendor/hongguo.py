@@ -472,12 +472,15 @@ def season_cell(series_id):
     cached = SG.cache_get(ck)
     if cached is not None:
         return cached
+    # 实测：少了 from=single_col_same_ip_series 会被风控挡下（code 101116），
+    # 带上它同一请求就返回完整的「系列剧」单元。
     query = {
         'scene': 10, 'book_id': sid, 'filter_ids': sid, 'offset': 0,
         'current_chapter_num': 0, 'total_chapter_num': 0,
         'bookstore_tab': 0, 'bookstore_tab_type': 0,
         'search_middle_page_version': 0,
         'is_horizontal_screen': 'false', 'new_search_middle_page': 'false',
+        'from': 'single_col_same_ip_series',
     }
     payload = api('GET', '/reading/bookapi/plan/v', extra_query=query)
     rows = []
