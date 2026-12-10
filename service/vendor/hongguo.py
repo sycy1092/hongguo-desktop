@@ -458,6 +458,41 @@ def get_episodes(series_id):
     SG.cache_set(ck, (meta, eps), ttl=21600)
     return (meta, eps)
 
+def season_cell(series_id):
+    """官方「系列剧」单元：plan/v 响应里 cell_name=系列剧 的 video_data 列表。
+
+    抓包实测（红果 App 7.4.1.32）：原版选集面板的「系列剧」标签就是读这里，
+    每项带 season_index / episode_cnt / cover / sub_title_list(含热度) / video_desc，
+    不需要搜索，也不依赖详情里的 related_album_id。
+    """
+    sid = str(series_id).strip()
+    if not sid.isdigit():
+        return []
+    ck = SG.cache_key('season-cell', sid)
+    cached = SG.cache_get(ck)
+    if cached is not None:
+        return cached
+    query = {
+        'scene': 10, 'book_id': sid, 'filter_ids': sid, 'offset': 0,
+        'current_chapter_num': 0, 'total_chapter_num': 0,
+        'bookstore_tab': 0, 'bookstore_tab_type': 0,
+        'search_middle_page_version': 0,
+        'is_horizontal_screen': 'false', 'new_search_middle_page': 'false',
+    }
+    payload = api('GET', '/reading/bookapi/plan/v', extra_query=query)
+    rows = []
+    for cell in (payload.get('data') or []):
+        if not isinstance(cell, dict):
+            continue
+        if str(cell.get('cell_name') or '') != '系列剧' and cell.get('show_type') != 547:
+            continue
+        for row in cell.get('video_data') or []:
+            if isinstance(row, dict) and str(row.get('series_id') or '').isdigit():
+                rows.append(row)
+    SG.cache_set(ck, rows, ttl=600)
+    return rows
+
+
 def get_episodes_batch(series_ids, batch_size=20):
     """批量取剧集元数据。multi_video_detail 支持 series_id 用逗号拼接；实测 20 个/批稳定，30 个会参数错误。"""
     ids, seen = ([], set())

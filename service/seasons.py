@@ -197,6 +197,42 @@ def _metadata(sid, raw, *, from_batch=False):
             "total_complete": not from_batch or bool(_integer(raw.get("total_episode")))}
 
 
+
+import sys as _sys
+
+
+def _season_log(message):
+    try:
+        print(message, file=_sys.stderr, flush=True)
+    except Exception:
+        pass
+
+
+def _cell_member(row):
+    """把官方「系列剧」cell 的一行转成解析器内部使用的成员结构。"""
+    sid = str(row.get("series_id") or "")
+    index = _integer(row.get("season_index"))
+    if not _ID.fullmatch(sid) or not index:
+        return None
+    heat = ""
+    for item in row.get("sub_title_list") or []:
+        if isinstance(item, dict) and _integer(item.get("data_type")) == 27:
+            heat = str(item.get("content") or "")[:40]
+            break
+    title = str(row.get("title") or "")[:200]
+    cover = str(row.get("cover") or "")
+    series = {"id": sid, "title": title,
+              "cover": cover if cover.startswith("https://") else "",
+              "intro": str(row.get("video_desc") or "")[:2000],
+              "totalEpisodes": _integer(row.get("episode_cnt")),
+              "tags": [], "actors": [], "score": str(row.get("score") or "")[:20]}
+    return {"id": sid, "title": title, "content_type": row.get("content_type"),
+            "genre": 0, "ai_usage_type": None, "related_album_id": "",
+            "season_index": index, "celebrities": [], "series": series,
+            "first_episode": 1, "total_complete": True, "heat": heat,
+            "source": "official-cell"}
+
+
 class SeasonResolver:
     """Read-only overview and next-season discovery share one candidate snapshot.
 
@@ -448,6 +484,25 @@ class SeasonResolver:
         return {"seriesId": sid, "status": status, "season": index, "nextSeason": next_index,
                 "next": next_series, "source": source, "firstEpisode": first_episode}
 
+    def _cell_members(self, sid):
+        """官方「系列剧」cell：原版 App 就是读它，优先于搜索兜底。"""
+        cell = getattr(self.sdk, "season_cell", None)
+        if not callable(cell):
+            _season_log(f"[seasons] no season_cell on sdk for {sid}")
+            return []
+        try:
+            rows = cell(sid)
+        except Exception as error:
+            _season_log(f"[seasons] season_cell failed {sid}: {type(error).__name__} {error}")
+            return []
+        _season_log(f"[seasons] season_cell {sid} rows={len(rows or [])}")
+        members = []
+        for row in rows or []:
+            member = _cell_member(row) if isinstance(row, dict) else None
+            if member and member["id"] != sid:
+                members.append((member["season_index"], member))
+        return members
+
     def _collect(self, sid):
         current = self._details([sid])[sid]
         title = parse_season_title(current["title"])
@@ -456,6 +511,16 @@ class SeasonResolver:
         bundle = {"current": current, "index": index, "safe": title.safe,
                   "source": "official" if official else "title", "members": [(index, current)],
                   "ambiguous": False, "details": {}, "results": {}, "complete": True}
+        # 官方「系列剧」单元优先：原版 App 的系列剧标签就读这里，
+        # 有它就不必再搜索 + 逐个校验，还能拿到官方季号与热度。
+        cell = self._cell_members(sid)
+        if cell:
+            bundle["members"].extend(cell)
+            bundle["members"].sort(key=lambda item: item[0])
+            indexes = [number for number, _ in bundle["members"]]
+            bundle["ambiguous"] = len(indexes) != len(set(indexes))
+            bundle["source"] = "official-cell"
+            return bundle
         if not title.safe or not 1 <= len(title.base) <= 80:
             return bundle
         search = self._search(title.base)
@@ -582,5 +647,6 @@ class SeasonResolver:
                 "complete": bundle.get("complete", True),
                 **({"warning": "关联季仍可能有遗漏，已保留找到的作品，可刷新继续核对"}
                    if not bundle.get("complete", True) else {}),
-                "seasons": [{"season": number, "series": self._series(member, bundle)}
+                "seasons": [{**{"season": number, "series": self._series(member, bundle)},
+                             **({"heat": member["heat"]} if member.get("heat") else {})}
                             for number, member in members] if bundle["safe"] else []}

@@ -19,9 +19,9 @@ import { danmakuPreferences, type DanmakuPreferences } from '../../shared/danmak
 import type { DanmakuStatus } from '../danmaku/feed';
 import Danmaku from './Danmaku';
 import DanmakuPanel from './DanmakuPanel';
-import SeasonOverview from './SeasonOverview';
+import { requestSeasonOverview } from './SeasonOverview';
 import { PlayerShortcutGuide, playerShortcut } from './PlayerShortcuts';
-import { message } from './ui';
+import { message, Poster } from './ui';
 import './Player.css';
 import './PlayerDrawer.css';
 import './PlayerHeading.css';
@@ -76,6 +76,10 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
   const [danmakuPanel, setDanmakuPanel] = useState(false), [danmakuRefresh, setDanmakuRefresh] = useState(0);
   const [drawer, setDrawer] = useState(false);
   const [railIntro, setRailIntro] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<'intro'|'episodes'|'seasons'>('episodes');
+  const [seasonList, setSeasonList] = useState<{season:number;series:Series;heat?:string}[]>([]);
+  const [currentSeason, setCurrentSeason] = useState<number|null>(null);
+  const [seasonsLoading, setSeasonsLoading] = useState(false);
   const [watched, setWatched] = useState<Set<number>>(() => new Set());
   useEffect(() => {
     // Open the drawer with the episode being played already in view.
@@ -604,6 +608,16 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
     try { await navigator.clipboard.writeText(text); setNotice(message); }
     catch { setNotice('复制失败，请手动选择标题'); }
   };
+  useEffect(()=>{
+    if(!drawer||drawerTab!=='seasons')return;
+    let alive=true;setSeasonsLoading(true);
+    requestSeasonOverview(window.hongguo,detail.series.id)
+      .then(overview=>{if(!alive)return;const items=overview.seasons??[];setCurrentSeason(items.find(item=>item.series.id===detail.series.id)?.season??null);setSeasonList(items.filter(item=>item.series.id!==detail.series.id).sort((a,b)=>a.season-b.season));})
+      .catch(()=>{if(alive)setSeasonList([]);})
+      .finally(()=>{if(alive)setSeasonsLoading(false);});
+    return ()=>{alive=false;};
+  },[drawer,drawerTab,detail.series.id]);
+  const currentSeasonLabel = currentSeason?`第 ${currentSeason} 季`:'当前季';
   return <div className={`player-page ${theater?'player-theater':''}`}>
     <div className="playback-layout" ref={playbackLayout}><div className={stageClassName} style={controlsHeight?({'--controls-h':`${controlsHeight}px`} as CSSProperties):undefined} onMouseMove={hide} onMouseLeave={()=>{if(playing&&!danmakuPanelRef.current&&!drawerRef.current)setChrome(false);}}>
 
@@ -663,13 +677,44 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
           <button className="icon-button" title={fullscreen?'退出全屏（F）':'全屏（F）'} aria-pressed={fullscreen} onClick={()=>void toggleFullscreen()}>{fullscreen?<Minimize size={20}/>:<Maximize size={20}/>}</button>
         </div>
       </div>
-      {drawer && <aside className="player-drawer" aria-label="选集与季" onMouseMove={hide}>
-        <header><div><strong>选集</strong><small>{detail.series.title}</small></div><button className="icon-button" aria-label="关闭选集" onClick={closeDrawer}><X size={18}/></button></header>
-        <div className="player-drawer-meta"><span>共 {detail.episodes.length} 集 · 第 {episode} 集</span><label className="autoplay-switch"><input type="checkbox" checked={settings.autoplay} onChange={e=>onSettings({autoplay:e.target.checked})}/> 自动连播</label></div>
+      {drawer && <aside className="player-drawer" aria-label="简介、选集与系列剧" onMouseMove={hide}>
+        <header><div><strong>{drawerTab==='seasons'?'系列剧':drawerTab==='intro'?'简介':'选集'}</strong><small>{detail.series.title}</small></div><button className="icon-button" aria-label="关闭选集" onClick={closeDrawer}><X size={18}/></button></header>
+        <div className="player-drawer-tabs" role="tablist" aria-label="简介、选集与系列剧">
+          <button role="tab" aria-selected={drawerTab==='intro'} className={drawerTab==='intro'?'active':''} onClick={()=>setDrawerTab('intro')}>简介</button>
+          <button role="tab" aria-selected={drawerTab==='episodes'} className={drawerTab==='episodes'?'active':''} onClick={()=>setDrawerTab('episodes')}>选集</button>
+          <button role="tab" aria-selected={drawerTab==='seasons'} className={drawerTab==='seasons'?'active':''} onClick={()=>setDrawerTab('seasons')}>系列剧</button>
+        </div>
+        {drawerTab==='episodes' && <div className="player-drawer-meta"><span>共 {detail.episodes.length} 集 · 第 {episode} 集</span><label className="autoplay-switch"><input type="checkbox" checked={settings.autoplay} onChange={e=>onSettings({autoplay:e.target.checked})}/> 自动连播</label></div>}
         <div className="player-drawer-body" ref={drawerBody}>
-          <SeasonOverview series={detail.series} action="play" pendingId={pickingSeason} disabled={!current()} onSelect={series=>void selectSeason(series)}/>
-          {cachedEpisodes.size>0&&<p className="drawer-legend"><i/>{cachedEpisodes.size} 集已有本地片源，切过去更快</p>}
-          <EpisodeGrid episodes={detail.episodes} episode={episode} cached={cachedEpisodes} watched={watched} onSelect={selectEpisode}/>
+          {drawerTab==='intro' ? <div className="player-drawer-intro">
+              <p>{detail.series.intro||'暂无简介。'}</p>
+              <div className="drawer-meta-grid">
+                <span>共 {detail.episodes.length} 集</span>
+                {detail.series.score&&<span>评分 {detail.series.score}</span>}
+                {detail.series.tags.length>0&&<span>{detail.series.tags.slice(0,4).join(' · ')}</span>}
+                {detail.series.actors.length>0&&<span>主演 {detail.series.actors.slice(0,3).join('、')}</span>}
+              </div>
+            </div>
+          : drawerTab==='seasons' ? <div className="season-list">
+              <div className="season-row current">
+                <Poster cover={detail.series.cover} title={detail.series.title}/>
+                <div><strong>{detail.series.title}</strong><em>{currentSeasonLabel} · 全 {detail.episodes.length} 集</em></div>
+                <span className="season-current">当前</span>
+              </div>
+              {seasonList.map(item=>(
+                <div className="season-row" key={item.series.id}>
+                  <Poster cover={item.series.cover} title={item.series.title}/>
+                  <div><strong>{item.series.title}</strong><em>第 {item.season} 季 · {item.heat || `${item.series.totalEpisodes} 集`}</em></div>
+                  <button className="btn primary season-play" disabled={!current()||pickingSeason===item.series.id} onClick={()=>{setDrawerTab('episodes');void selectSeason(item.series);}}>{pickingSeason===item.series.id?'准备中':'播放'}</button>
+                </div>
+              ))}
+              {seasonsLoading&&<p className="drawer-legend">正在查找其他季…</p>}
+              {!seasonsLoading&&seasonList.length===0&&<p className="drawer-legend">没有找到这部剧的其他季。</p>}
+            </div>
+          : <>
+              {cachedEpisodes.size>0&&<p className="drawer-legend"><i/>{cachedEpisodes.size} 集已有本地片源，切过去更快</p>}
+              <EpisodeGrid episodes={detail.episodes} episode={episode} cached={cachedEpisodes} watched={watched} onSelect={selectEpisode}/>
+            </>}
         </div>
       </aside>}
       <dialog ref={shortcutDialog} className="player-shortcut-dialog" aria-labelledby="player-shortcut-title">
