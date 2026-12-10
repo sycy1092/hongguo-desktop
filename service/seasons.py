@@ -214,9 +214,7 @@ def _cell_member(row):
     index = _integer(row.get("season_index"))
     if not _ID.fullmatch(sid) or not index:
         return None
-    # 未上线的一季没有集数，留着只会让后续去读详情并失败。
-    if _integer(row.get("episode_cnt")) <= 0:
-        return None
+    upcoming = _integer(row.get("episode_cnt")) <= 0
     heat = ""
     for item in row.get("sub_title_list") or []:
         if isinstance(item, dict) and _integer(item.get("data_type")) == 27:
@@ -233,7 +231,7 @@ def _cell_member(row):
             "genre": 0, "ai_usage_type": None, "related_album_id": "",
             "season_index": index, "celebrities": [], "series": series,
             "first_episode": 1, "total_complete": True, "heat": heat,
-            "source": "official-cell"}
+            "upcoming": upcoming, "source": "official-cell"}
 
 
 class SeasonResolver:
@@ -616,6 +614,9 @@ class SeasonResolver:
 
     def _series(self, member, bundle):
         series = deepcopy(member["series"])
+        # 未上线的一季还没集数，读详情只会失败；按官方卡片原样展示。
+        if member.get("upcoming"):
+            return series
         if not series["totalEpisodes"]:
             detail = self._validated_detail(member["id"], bundle)
             if detail is None:
@@ -651,5 +652,6 @@ class SeasonResolver:
                 **({"warning": "关联季仍可能有遗漏，已保留找到的作品，可刷新继续核对"}
                    if not bundle.get("complete", True) else {}),
                 "seasons": [{**{"season": number, "series": self._series(member, bundle)},
-                             **({"heat": member["heat"]} if member.get("heat") else {})}
+                             **({"heat": member["heat"]} if member.get("heat") else {}),
+                             **({"upcoming": True} if member.get("upcoming") else {})}
                             for number, member in members] if bundle["safe"] else []}

@@ -77,9 +77,12 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
   const [drawer, setDrawer] = useState(false);
   const [railIntro, setRailIntro] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'intro'|'episodes'|'seasons'>('episodes');
-  const [seasonList, setSeasonList] = useState<{season:number;series:Series;heat?:string}[]>([]);
+  const [seasonList, setSeasonList] = useState<{season:number;series:Series;heat?:string;upcoming?:boolean}[]>([]);
   const [currentSeason, setCurrentSeason] = useState<number|null>(null);
   const [seasonsLoading, setSeasonsLoading] = useState(false);
+  const [reservedSeasons, setReservedSeasons] = useState<Set<string>>(new Set());
+  const [reservingSeason, setReservingSeason] = useState('');
+  const [seasonNotice, setSeasonNotice] = useState('');
   const [watched, setWatched] = useState<Set<number>>(() => new Set());
   useEffect(() => {
     // Open the drawer with the episode being played already in view.
@@ -618,6 +621,33 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
     return ()=>{alive=false;};
   },[drawer,drawerTab,detail.series.id]);
   const currentSeasonLabel = currentSeason?`第 ${currentSeason} 季`:'当前季';
+  // 未上线的一季没有集数，只能预约；先读账号已有的预约，按钮显示“已预约”。
+  useEffect(()=>{
+    if(!drawer||drawerTab!=='seasons')return;
+    let alive=true;
+    void window.hongguo.request<{upcoming?:{reservationId?:string;seriesId?:string}[];online?:{reservationId?:string;seriesId?:string}[]}>('/account/reservations')
+      .then(value=>{if(!alive)return;const ids=new Set<string>();
+        for(const item of [...(value.upcoming||[]),...(value.online||[])]){
+          if(item.reservationId)ids.add(item.reservationId);
+          if(item.seriesId)ids.add(item.seriesId);
+        }
+        setReservedSeasons(ids);})
+      .catch(()=>{if(alive)setReservedSeasons(new Set());});
+    return ()=>{alive=false;};
+  },[drawer,drawerTab,detail.series.id]);
+  const reserveSeason=async(target:{id:string;title:string})=>{
+    if(reservingSeason)return;
+    setReservingSeason(target.id);
+    try{
+      const want=!reservedSeasons.has(target.id);
+      const result=await window.hongguo.request<{synced:boolean;reserved:boolean;message?:string}>('/account/reservation',
+        {method:'POST',body:{itemId:target.id,reserved:want}});
+      if(result.reserved)setReservedSeasons(previous=>new Set(previous).add(target.id));
+      else setReservedSeasons(previous=>{const next=new Set(previous);next.delete(target.id);return next;});
+      setSeasonNotice(result.reserved?`已预约《${target.title}》`:`已取消《${target.title}》的预约`);
+    }catch(error){setSeasonNotice(message(error));}
+    finally{setReservingSeason('');}
+  };
   return <div className={`player-page ${theater?'player-theater':''}`}>
     <div className="playback-layout" ref={playbackLayout}><div className={stageClassName} style={controlsHeight?({'--controls-h':`${controlsHeight}px`} as CSSProperties):undefined} onMouseMove={hide} onMouseLeave={()=>{if(playing&&!danmakuPanelRef.current&&!drawerRef.current)setChrome(false);}}>
 
@@ -704,12 +734,15 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
               {seasonList.map(item=>(
                 <div className="season-row" key={item.series.id}>
                   <Poster cover={item.series.cover} title={item.series.title}/>
-                  <div><strong>{item.series.title}</strong><em>第 {item.season} 季 · {item.heat || `${item.series.totalEpisodes} 集`}</em></div>
-                  <button className="btn primary season-play" disabled={!current()||pickingSeason===item.series.id} onClick={()=>{setDrawerTab('episodes');void selectSeason(item.series);}}>{pickingSeason===item.series.id?'准备中':'播放'}</button>
+                  <div><strong>{item.series.title}</strong><em>第 {item.season} 季 · {item.upcoming?'未上线':(item.heat || `${item.series.totalEpisodes} 集`)}</em></div>
+                  {item.upcoming
+                    ? <button className={`btn ${reservedSeasons.has(item.series.id)?'secondary':'primary'} season-play`} disabled={reservingSeason===item.series.id} onClick={()=>void reserveSeason({id:item.series.id,title:item.series.title})}>{reservingSeason===item.series.id?'处理中':reservedSeasons.has(item.series.id)?'已预约':'预约'}</button>
+                    : <button className="btn primary season-play" disabled={!current()||pickingSeason===item.series.id} onClick={()=>{setDrawerTab('episodes');void selectSeason(item.series);}}>{pickingSeason===item.series.id?'准备中':'播放'}</button>}
                 </div>
               ))}
               {seasonsLoading&&<p className="drawer-legend">正在查找其他季…</p>}
               {!seasonsLoading&&seasonList.length===0&&<p className="drawer-legend">没有找到这部剧的其他季。</p>}
+              {seasonNotice&&<p className="drawer-legend" role="status">{seasonNotice}</p>}
             </div>
           : <>
               {cachedEpisodes.size>0&&<p className="drawer-legend"><i/>{cachedEpisodes.size} 集已有本地片源，切过去更快</p>}
