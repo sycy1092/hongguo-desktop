@@ -53,3 +53,13 @@ it('检测异常安全回退到兼容转码',async()=>{
   const {hardwareHevc}=await import('./capabilities');
   expect(await hardwareHevc()).toBe(false);
 });
+
+it('失败记录六小时后自动过期，重新尝试直通',async()=>{
+  setup({supported:true,smooth:true,powerEfficient:true});
+  const {hardwareHevc,markHevcBroken}=await import('./capabilities');
+  markHevcBroken();
+  expect(await hardwareHevc()).toBe(false);
+  const realNow=Date.now;
+  Date.now=()=>realNow()+7*60*60*1000;
+  try{expect(await hardwareHevc()).toBe(true);}finally{Date.now=realNow;}
+});

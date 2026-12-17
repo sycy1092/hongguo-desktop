@@ -41,7 +41,7 @@ export function markHevcVerified(): void {
 /** 解码失败：本版本内暂不尝试 HEVC（6 小时后自动重新试探）。 */
 export function markHevcBroken(version?: string): void {
   try { localStorage.setItem(BROKEN, `${version ?? currentBuild()}|${Date.now()}`); } catch { /* ignore */ }
-  cached = Promise.resolve(false);
+  // 不把能力探测结果缓存成 false：失败记录过期后要能自动恢复。
 }
 
 export function hardwareHevc(): Promise<boolean> {
