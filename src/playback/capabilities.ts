@@ -4,9 +4,12 @@
  *  - 探测必须通过；
  *  - 本版本里如果已经解码失败过（记在 localStorage），就直接走兼容转码；
  *  - 首帧真的解出来后会记一笔“已验证”，之后一直直通。
- * 记录都带客户端版本号，升级后会重新试探一次。
+ * 失败记录带客户端版本号和写入时间：升级后会重新试探；同一版本里记录
+ * 也最多生效 6 小时——显卡驱动 / HEVC 扩展更新后硬件解码可能恢复，不能让它
+ * 因为一次偶发超时就永远走慢速转码。
  */
 const BROKEN = 'hevc-broken-version';
+const BROKEN_TTL_MS = 6 * 60 * 60 * 1000;
 let cached: Promise<boolean> | undefined;
 
 import { APP_VERSION } from '../../shared/meta';
@@ -19,7 +22,11 @@ function currentBuild(): string {
 function brokenForCurrentBuild(): boolean {
   try {
     const value = typeof localStorage === 'undefined' ? null : localStorage.getItem(BROKEN);
-    return !!value && value === currentBuild();
+    if (!value) return false;
+    const [build, stamp] = value.split('|');
+    if (build !== currentBuild()) return false;
+    const at = Number(stamp);
+    return Number.isFinite(at) && Date.now() - at < BROKEN_TTL_MS;
   } catch {
     return false;
   }
@@ -31,9 +38,9 @@ export function markHevcVerified(): void {
   cached = Promise.resolve(true);
 }
 
-/** 解码失败：本版本内不再尝试 HEVC。 */
+/** 解码失败：本版本内暂不尝试 HEVC（6 小时后自动重新试探）。 */
 export function markHevcBroken(version?: string): void {
-  try { localStorage.setItem(BROKEN, version ?? currentBuild()); } catch { /* ignore */ }
+  try { localStorage.setItem(BROKEN, `${version ?? currentBuild()}|${Date.now()}`); } catch { /* ignore */ }
   cached = Promise.resolve(false);
 }
 

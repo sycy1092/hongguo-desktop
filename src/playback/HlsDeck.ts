@@ -168,7 +168,7 @@ export class HlsDeckLoader {
           endSignalled=true;deck.sealed=true;engine.trigger(Hls.Events.BUFFER_EOS,{type:null});
           record('seal');
         };
-        const timeout = setTimeout(() => finish(new Error('视频解码超时，请重试')), 120000);
+        const timeout = setTimeout(() => finish(new Error('片源准备超时，请重试')), 120000);
         const cleanup = () => {
           clearTimeout(timeout); signal.removeEventListener('abort', stop);
           if(hevcFrameTimeout)clearTimeout(hevcFrameTimeout);
