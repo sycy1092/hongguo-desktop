@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { ArrowLeft, Play, Pause, SkipForward, Volume2, VolumeX, Maximize, Minimize, MessageSquare, RotateCcw, ChevronLeft, ChevronRight, X, Heart, Monitor, PictureInPicture2, SlidersHorizontal, LoaderCircle, Keyboard, ListVideo, Copy, Share2, Info } from 'lucide-react';
 import type { CommentsPage, Episode, Series, SeriesDetail, Settings } from '../../shared/contracts';
+import { imageSource } from '../../shared/cover-url';
 import { SeamlessSwitcher, type PlaybackTarget } from '../playback/SeamlessSwitcher';
 import {WindowPlaybackLifecycle} from '../playback/WindowPlaybackLifecycle';
 import { HlsDeckLoader, type VideoDeck } from '../playback/HlsDeck';
@@ -677,7 +678,7 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
         <button className={railIntro?'active':''} title="剧情简介" aria-pressed={railIntro} onClick={()=>setRailIntro(v=>!v)}><Info size={18}/><span>简介</span></button>
       </aside>
       {railIntro&&<section className="player-intro-pop" role="dialog" aria-label="剧情简介"><header><strong>剧情简介</strong><button className="icon-button" aria-label="关闭简介" onClick={()=>setRailIntro(false)}><X size={16}/></button></header><p>{detail.series.intro.trim()||'暂无简介'}</p></section>}
-      {!current()&&!error&&<div className="player-startup-cover" aria-hidden="true">{detail.series.cover&&<img src={detail.series.cover} alt=""/>}<div/></div>}
+      {!current()&&!error&&<div className="player-startup-cover" aria-hidden="true">{detail.series.cover&&<img src={imageSource(detail.series.cover)} alt=""/>}<div/></div>}
       <div className="fullscreen-toolbar"><div><button className="icon-button toolbar-back" title="返回" aria-label="退出播放" onClick={close}><ArrowLeft size={19}/></button><strong>{detail.series.title}</strong><span>第 {episode} 集</span></div><button className="icon-button" title={pip?'退出置顶小窗（Esc）':fullscreen?'退出全屏（Esc）':'退出窗口全屏（Esc）'} onClick={()=>{if(pipRef.current)void exitPip();else if(fullscreen)void toggleFullscreen();else toggleTheater();}}><Minimize size={20}/></button></div>
       {[0,1].map(index=><video key={index} ref={element=>{videos.current[index]=element;}} className="decoder-video" data-active={active===index?'true':'false'} data-series-id={active===index?detail.series.id:undefined} data-episode={active===index?episode:undefined} playsInline
         onClick={()=>{if(current()?.index!==index)return;clearTimeout(clickTimer.current);clickTimer.current=setTimeout(toggle,220);}} onDoubleClick={()=>{if(current()?.index!==index)return;clearTimeout(clickTimer.current);void toggleFullscreen();}}

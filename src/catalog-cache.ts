@@ -11,6 +11,12 @@ const MAX_MEMORY_ITEMS = 1000, MAX_DISK_ITEMS = 160;
 let loaded = false;
 const persistable = (key: string) => !key.includes('mode=recommend') && !key.startsWith('/catalog/search');
 
+/** A transient or partial response cannot invalidate a previously successful search. */
+export function isConfirmedEmptySearch(data: CatalogResult) {
+  return Array.isArray(data.items) && data.items.length === 0 &&
+    !data.warning && !data.cached && !data.updating && !data.stale && !data.hasMore && !data.cursor;
+}
+
 function series(value: Series): Series | null {
   if (!value || !/^\d+$/.test(String(value.id))) return null;
   const text = (value: unknown, max = 300) => typeof value === 'string' ? value.slice(0, max) : '';

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, globalShortcut, nativeTheme, dialog, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, globalShortcut, nativeTheme, dialog, screen, net, protocol } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { Store } from './store';
@@ -13,12 +13,18 @@ import { readLegacy } from './migration';
 import { readUpdateInfo, UpdateInstaller } from './updater';
 import {PipWindow} from './pip-window';
 import type { HistoryItem, HistoryQuery, Library, PlaybackProgress, Series, Session, Settings } from '../shared/contracts';
+import { COVER_PROTOCOL, decodeCoverProxyUrl } from '../shared/cover-url';
 
 app.setName('红果桌面');
+protocol.registerSchemesAsPrivileged([{
+  scheme: COVER_PROTOCOL,
+  privileges: { standard: true, secure: true, supportFetchAPI: true },
+}]);
 if(process.env.HG_TEST_DATA_DIR)app.setPath('userData',process.env.HG_TEST_DATA_DIR);
 const backgroundQA=!!process.env.HG_TEST_DATA_DIR&&process.env.HG_TEST_BACKGROUND==='1';
 const startHidden=backgroundQA||process.argv.includes('--start-hidden');
 let window:BrowserWindow, tray:Tray, store:Store, supervisor:Supervisor, quitting=false,currentUid='local';
+let coverProtocolInstalled=false;
 let identityRevision = 0;
 let librarySync:LibrarySyncController;
 let pipWindow:PipWindow;
@@ -109,6 +115,27 @@ async function boot(){
   playbackDiagnostics=new PlaybackDiagnostics(data);
   const backendTrace=new PlaybackTrace({sink:snapshot=>savePlaybackSnapshot(snapshot,'main').then(()=>{})});
   supervisor=new Supervisor(root,runtime,data,{diagnostic:event=>backendTrace.record({...event,observer:'main'})});
+  if (!coverProtocolInstalled) {
+    coverProtocolInstalled = true;
+    protocol.handle(COVER_PROTOCOL, async request => {
+      const source = decodeCoverProxyUrl(request.url);
+      if (!source) return new Response(null, { status: 404 });
+      try {
+        const image = await supervisor.coverImage(source);
+        return new Response(Buffer.from(image.body), {
+          status: 200,
+          headers: {
+            'Content-Type': image.contentType,
+            'Content-Length': String(image.body.byteLength),
+            'Cache-Control': 'private, max-age=86400',
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+      } catch {
+        return new Response(null, { status: 502, headers: { 'Cache-Control': 'no-store' } });
+      }
+    });
+  }
   librarySync=new LibrarySyncController({load:loadLibrary,library:()=>store.library(currentUid),publish:()=>emitLibrary()});
   window=new BrowserWindow({width:1440,height:960,minWidth:940,minHeight:640,show:!startHidden,frame:false,title:'红果桌面',backgroundColor:'#101014',icon:windowIcon(),webPreferences:{preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true,webSecurity:true,...(backgroundQA?{backgroundThrottling:false,offscreen:true}:{})}});
   pipWindow=new PipWindow(window,bounds=>screen.getDisplayMatching(bounds).workArea);

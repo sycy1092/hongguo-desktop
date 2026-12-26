@@ -25,3 +25,6 @@
 .catalog-page .category-shelf+.hero-skeleton { margin-top:0; }
 .catalog-page .feature-layout { margin-bottom:27px; }
 @media(max-width:900px) { .category-shelf { padding:14px 15px; }.category-row { gap:10px; }.category-options>button { padding:7px 11px; }.category-shelf.expanded .category-options { grid-template-columns:repeat(auto-fill,minmax(66px,1fr)); gap:5px; }.category-shelf-heading { margin-bottom:12px; } }
+.catalog-page .load-more { min-height:45px; padding:25px 0 0; color:var(--muted); font-size:12px; }
+.catalog-page .load-more>span { display:inline-flex; align-items:center; gap:7px; }
+.catalog-page .load-more.loading { color:var(--brand); }
