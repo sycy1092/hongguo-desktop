@@ -9,7 +9,7 @@ import time
 from urllib.parse import urlsplit
 import urllib.request
 
-MANIFEST_URL = "https://raw.githubusercontent.com/dddmiku/hongguo-desktop/main/service/api-runtime.json"
+MANIFEST_URL = "https://raw.githubusercontent.com/sycy1092/hongguo-desktop/main/service/api-runtime.json"
 MANIFEST_HOST = "raw.githubusercontent.com"
 CACHE_NAME = "api-host-cache.json"
 CACHE_TTL_SECONDS = 6 * 60 * 60
@@ -77,7 +77,7 @@ def load_playback_hosts(data_dir, builtin_hosts, *, opener=None, now=None):
             final_url=reply.geturl()
             parsed_url=urlsplit(final_url) if isinstance(final_url,str) else None
             if (parsed_url is None or parsed_url.hostname != MANIFEST_HOST or parsed_url.scheme != "https"
-                    or parsed_url.path != "/dddmiku/hongguo-desktop/main/service/api-runtime.json"
+                    or parsed_url.path != "/sycy1092/hongguo-desktop/main/service/api-runtime.json"
                     or parsed_url.username or parsed_url.password or parsed_url.port):
                 raise ValueError("manifest redirect rejected")
             raw=reply.read(MAX_MANIFEST_BYTES+1)
