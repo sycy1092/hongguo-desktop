@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.11.34 · 2026-12-26
+
+- 更新源从作者原仓库切到自己的 GitHub 仓库 `sycy1092/hongguo-desktop`：设置 → 关于红果桌面 → 检查更新，读的是本仓库 Releases 的 `latest.json`，不再看原作者的发布。
+- 新增 `tools/make-update-feed.mjs`：打包后自动按安装包算 SHA-256、从 CHANGELOG 取说明，生成 `release/latest.json`，配合 GitHub Releases 发版即可（步骤见 `docs/update-release.md`）。
+
 ## 1.11.33 · 2026-12-17
 
 - 1.11.32 的 HEVC 失败记录过期后，同一进程内仍会被旧的「探测结果缓存」卡住，必须重启才恢复；现在失败不再改写探测缓存，过期后下一集自动重试。
