@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, globalShortcut, nativeTheme, dialog, screen, net, protocol } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, Tray, Menu, nativeImage, globalShortcut, nativeTheme, dialog, screen, net, protocol, Notification } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { Store } from './store';
@@ -11,6 +11,7 @@ import {sanitizePlaybackTraceSnapshot,type PlaybackTraceSnapshot} from '../share
 import {normalizeMediaRequestFailure,type MediaRequestResult} from '../shared/media-request';
 import { readLegacy } from './migration';
 import { readUpdateInfo, UpdateInstaller } from './updater';
+import { UpdateScheduler } from './update-scheduler';
 import {PipWindow} from './pip-window';
 import type { HistoryItem, HistoryQuery, Library, PlaybackProgress, Series, Session, Settings } from '../shared/contracts';
 import { COVER_PROTOCOL, decodeCoverProxyUrl } from '../shared/cover-url';
@@ -29,6 +30,7 @@ let identityRevision = 0;
 let librarySync:LibrarySyncController;
 let pipWindow:PipWindow;
 let playbackDiagnostics:PlaybackDiagnostics;
+let updateScheduler:UpdateScheduler|undefined;
 const bootStartedAtMs=Date.now();let rendererContextGeneration=0;
 const savePlaybackSnapshot=(snapshot:PlaybackTraceSnapshot,observer:'renderer'|'main')=>{
   const safe=sanitizePlaybackTraceSnapshot(snapshot);
@@ -222,13 +224,30 @@ async function boot(){
   handle('update:download', info => updater.download(info));
   nativeTheme.themeSource=store.settings().theme;if(!backgroundQA)try{setBossKey(store.settings());}catch{}
   await window.loadFile(path.join(app.getAppPath(),'dist','index.html'));
+  // 后台低频检查更新：只提示，不自动下载/安装；每个版本只提示一次。
+  let updateNotified='';
+  try{const saved=JSON.parse(await fs.readFile(path.join(data,'update-notified.json'),'utf8'));if(saved&&typeof saved.version==='string')updateNotified=saved.version;}catch{}
+  updateScheduler=new UpdateScheduler({
+    check:()=>readUpdateInfo(app.getVersion()),
+    lastNotifiedVersion:updateNotified,
+    remember:version=>{void fs.writeFile(path.join(data,'update-notified.json'),JSON.stringify({version}),'utf8').catch(()=>{});},
+    notify:info=>{
+      try{
+        if(!Notification.isSupported())return;
+        const notice=new Notification({title:'红果桌面有新版本',body:`发现新版本 ${info.version}，可在「设置 → 关于红果桌面」下载更新。`});
+        notice.on('click',()=>{if(window&&!window.isDestroyed()){window.show();window.focus();}});
+        notice.show();
+      }catch{/* 系统通知不可用时仍可手动检查 */}
+    },
+  });
+  updateScheduler.start();
   void supervisor.start().then(async()=>{await migrateLegacy(data);const session=await refreshIdentity();if(session?.loggedIn){startupSyncTimer=setTimeout(startLibrarySync,firstCatalogShown?500:8000);}}).catch(()=>{});
   const timer=setInterval(()=>void pump(),5000);timer.unref();
 }
 if(!app.requestSingleInstanceLock())app.quit();else{
   app.on('second-instance',()=>{if(window){window.show();window.focus();}});
   app.whenReady().then(boot).catch(async(error)=>{if(!startHidden)await dialog.showMessageBox({type:'error',message:'客户端启动失败',detail:String(error.message)});else console.error('客户端启动失败：',String(error.message));app.quit();});
-  app.on('before-quit',event=>{if(quitting)return;event.preventDefault();quitting=true;librarySync?.dispose();clearTimeout(startupSyncTimer);clearTimeout(historyTimer);globalShortcut.unregisterAll();
+  app.on('before-quit',event=>{if(quitting)return;event.preventDefault();quitting=true;updateScheduler?.stop();librarySync?.dispose();clearTimeout(startupSyncTimer);clearTimeout(historyTimer);globalShortcut.unregisterAll();
     const flushRenderer=new Promise<void>(resolve=>{if(!window||window.isDestroyed()){resolve();return;}const listener=(e:Electron.IpcMainEvent)=>{if(e.sender===window.webContents){clearTimeout(timer);ipcMain.removeListener('app:flushed',listener);resolve();}};const timer=setTimeout(()=>{ipcMain.removeListener('app:flushed',listener);resolve();},1500);ipcMain.on('app:flushed',listener);window.webContents.send('app:flush');});
     void flushRenderer.then(()=>store?.flush()).catch(()=>{}).then(()=>supervisor?.stop()).catch(()=>{}).then(()=>playbackDiagnostics?.flush()).catch(()=>{}).finally(()=>{
       try{store?.close();}finally{app.quit();}

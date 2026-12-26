@@ -23,6 +23,7 @@ class ProviderTests(unittest.TestCase):
         self.work = Path(__file__).resolve().parent / ".work" / self._testMethodName
         self.work.mkdir(parents=True, exist_ok=True)
         (self.work / "catalog-cache.json").unlink(missing_ok=True)
+        (self.work / "request-disk-cache.json").unlink(missing_ok=True)
         self.sdk = types.SimpleNamespace(
             get_episodes=Mock(return_value=({"series_id": "12345678", "title": "测试短剧", "episode_cnt": 2},
                  [{"index": 1, "vid": "23456789", "title": "第一集", "duration": 60},

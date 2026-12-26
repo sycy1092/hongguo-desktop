@@ -193,14 +193,65 @@ class SessionVault:
 
 
 class RequestCache:
-    """Bounded TTL cache with one fetch per key and no cached failures."""
-    def __init__(self, capacity=256):
+    """Bounded TTL cache with one fetch per key and no cached failures.
+
+    传了 ``disk_ttl`` 的条目同时落到 data_dir 下的一个小 JSON 文件里：重启后
+    仍能直接用上次成功读到的片单/详情，过期或被刷新时丢弃重建。
+    """
+    def __init__(self, capacity=256, disk_path=None, disk_capacity=200):
         self.capacity = capacity
         self.values = OrderedDict()
         self.running = set()
         self.condition = threading.Condition()
+        self.disk_path = Path(disk_path) if disk_path else None
+        self.disk_capacity = disk_capacity
+        self.disk = {}
+        if self.disk_path is not None:
+            self._load_disk()
 
-    def get(self, key, ttl, loader, *, cacheable=None):
+    @staticmethod
+    def _disk_key(key):
+        try:
+            return json.dumps(list(key), ensure_ascii=False, separators=(",", ":"))
+        except (TypeError, ValueError):
+            return None
+
+    def _load_disk(self):
+        try:
+            if self.disk_path.stat().st_size > 16 * 1024 * 1024:
+                return
+            saved = json.loads(self.disk_path.read_text(encoding="utf-8"))
+            if not isinstance(saved, dict) or saved.get("schema") != 1 or not isinstance(saved.get("entries"), dict):
+                return
+            now = time.time()
+            for name, entry in list(saved["entries"].items()):
+                if not isinstance(entry, dict):
+                    continue
+                expires, value = entry.get("expires"), entry.get("value")
+                if (isinstance(expires, (int, float)) and not isinstance(expires, bool)
+                        and expires > now and value is not None):
+                    self.disk[name] = {"expires": float(expires), "value": value}
+            while len(self.disk) > self.disk_capacity:
+                self.disk.pop(min(self.disk, key=lambda name: self.disk[name]["expires"]), None)
+        except (OSError, ValueError, TypeError):
+            self.disk = {}
+
+    def _save_disk(self):
+        if self.disk_path is None:
+            return
+        try:
+            self.disk_path.parent.mkdir(parents=True, exist_ok=True)
+            pending = self.disk_path.with_suffix(self.disk_path.suffix + ".partial")
+            try:
+                pending.write_text(json.dumps({"schema": 1, "entries": self.disk},
+                    ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+                os.replace(pending, self.disk_path)
+            finally:
+                pending.unlink(missing_ok=True)
+        except (OSError, TypeError, ValueError):
+            pass
+
+    def get(self, key, ttl, loader, *, cacheable=None, disk_ttl=None):
         with self.condition:
             while key in self.running:
                 self.condition.wait(timeout=30)
@@ -208,6 +259,15 @@ class RequestCache:
             if entry and entry[0] > time.monotonic():
                 self.values.move_to_end(key)
                 return entry[1]
+            if disk_ttl:
+                name = self._disk_key(key)
+                record = self.disk.get(name) if name is not None else None
+                if record and record["expires"] > time.time():
+                    # Disk entries keep their own absolute expiry; mirror them into
+                    # the memory cache with the remaining lifetime.
+                    self.values[key] = (time.monotonic() + max(0.0, record["expires"] - time.time()), record["value"])
+                    self.values.move_to_end(key)
+                    return record["value"]
             self.running.add(key)
         try:
             value = loader()
@@ -217,6 +277,13 @@ class RequestCache:
                     self.values.move_to_end(key)
                     while len(self.values) > self.capacity:
                         self.values.popitem(last=False)
+                    if disk_ttl:
+                        name = self._disk_key(key)
+                        if name is not None:
+                            self.disk[name] = {"expires": time.time() + disk_ttl, "value": value}
+                            while len(self.disk) > self.disk_capacity:
+                                self.disk.pop(min(self.disk, key=lambda item: self.disk[item]["expires"]), None)
+                            self._save_disk()
             return value
         finally:
             with self.condition:
@@ -226,10 +293,17 @@ class RequestCache:
     def clear(self):
         with self.condition:
             self.values.clear()
+            if self.disk:
+                self.disk.clear()
+                self._save_disk()
 
     def invalidate(self, key):
         with self.condition:
             self.values.pop(key, None)
+            if self.disk:
+                name = self._disk_key(key)
+                if name is not None and self.disk.pop(name, None) is not None:
+                    self._save_disk()
 
 
 class CatalogCache:
@@ -380,7 +454,7 @@ class Provider:
         self.sdk, self.account = sdk, account
         self.web_search = web_search
         self.source_downloader=SourceDownloader(lambda *args,**kwargs:self.sdk.http_request(*args,**kwargs))
-        self.cache = RequestCache()
+        self.cache = RequestCache(disk_path=self.data_dir / "request-disk-cache.json")
         self.seasons = SeasonResolver(self.sdk, self.detail, self._read,
             search_fallback=web_search.candidates if web_search and callable(getattr(web_search,'candidates',None)) else None)
         self.catalog_cache = CatalogCache(self.data_dir / "catalog-cache.json")
@@ -642,7 +716,7 @@ class Provider:
         key = ("rank", board, genre)
         if refresh:
             self.cache.invalidate(key)
-        return {"items": self.cache.get(key, 120, lambda: self._read("读取排行榜", read))}
+        return {"items": self.cache.get(key, 120, lambda: self._read("读取排行榜", read), disk_ttl=2 * 3600)}
 
     def _series_rank_page(self, board, cursor, refresh, batch_size=None):
         key = ("series-rank-page", board, cursor, batch_size)
@@ -730,7 +804,7 @@ class Provider:
 
     def filters(self, genre="short_play"):
         self._genre(genre)
-        rows = self.cache.get(("filters", genre), 600, lambda: self._read("读取筛选条件", lambda: self.sdk.filters(genre)))
+        rows = self.cache.get(("filters", genre), 600, lambda: self._read("读取筛选条件", lambda: self.sdk.filters(genre)), disk_ttl=24 * 3600)
         groups = []
         labels = {"category_dim_theme": "题材", "category_dim_role": "设定", "category_dim_epoch": "背景"}
         for row in rows if isinstance(rows, list) else []:
@@ -787,7 +861,7 @@ class Provider:
         key = ("browse", *scope, cursor)
         if refresh:
             self.cache.invalidate(key)
-        return self.cache.get(key, 120, read)
+        return self.cache.get(key, 120, read, disk_ttl=2 * 3600 if not cursor else None)
 
     def detail(self, series_id):
         sid = identifier(series_id)
@@ -799,7 +873,7 @@ class Provider:
             if not episodes:
                 raise ProviderError("SERIES_NOT_FOUND", "这部剧暂时没有可播放的剧集", 404)
             return {"series": normalize_series({**meta, "id": sid}), "episodes": episodes}
-        return self.cache.get(("detail", sid), 600, lambda: self._read("读取剧集", read))
+        return self.cache.get(("detail", sid), 600, lambda: self._read("读取剧集", read), disk_ttl=6 * 3600)
 
     def next_season(self, series_id, refresh=False):
         return self.seasons.resolve(identifier(series_id), refresh=refresh)
