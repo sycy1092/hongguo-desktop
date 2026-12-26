@@ -1,5 +1,13 @@
 # 更新日志
 
+## 1.11.38 · 2026-12-26
+
+移植 1.5.26（提交 0c4f40b）作为片单缓存的前置，只跟功能、不改布局：
+- 封面代理与磁盘缓存：`/catalog/cover` 把 HEIC 封面转成 JPEG 缓存，封面加载走本机服务；新增 `shared/cover-url.ts` 与 `service/covers.py`。
+- 片单滚动到底自动加载下一页（catalog-autoload）。
+- 补了两个纯函数 `isConfirmedEmptySearch` / `uniqueCatalogItems`；新增 `service/network.py`（系统证书信任）。
+- 自己的分类筛选布局和样式保持原样，只加了下游需要的 `.load-more` 样式。
+
 ## 1.11.37 · 2026-12-26
 
 - 借鉴 1.5.31（提交 31a45af）：把源文件的 edit-list 音视频起始偏移写进 fMP4 时间轴。个别片源画面和声音的 `start_time` 相差 ≥0.5 秒时，Chromium MSE 会忽略 edit list 导致整集音画不同步；现在生成切片后按偏移修正较晚那条轨道的 `tfdt`，写完才把这一集标记为就绪。
