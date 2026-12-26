@@ -4,7 +4,7 @@ Windows 上的红果短剧桌面客户端：Electron + React 界面，配一个�
 
 **[下载最新版](https://github.com/sycy1092/hongguo-desktop/releases/latest)** · [更新日志](CHANGELOG.md) · [问题反馈](https://github.com/sycy1092/hongguo-desktop/issues) · [怎么发更新](docs/update-release.md)
 
-当前版本以 [package.json](package.json) 的 `version` 为准（目前 1.11.34）。
+当前版本以 [package.json](package.json) 的 `version` 为准（目前 1.11.36）。
 
 ## 功能
 
@@ -48,7 +48,6 @@ Windows 上的红果短剧桌面客户端：Electron + React 界面，配一个�
 - 系统：Windows 10/11 x64。
 - 在 [GitHub Releases](https://github.com/sycy1092/hongguo-desktop/releases) 下载最新 `hongguo-*-setup.exe`，按向导安装。
 - 安装包自带播放所需运行时，无需另装 Python、Java 或 FFmpeg。
-- **1.11.33 及更早版本的客户端更新源还指向原作者仓库**，要手动装一次 1.11.34 及以后的版本，之后才能从本仓库的 Releases 收到更新。
 
 ## 从源码构建
 
@@ -114,4 +113,4 @@ docs/                架构、更新发布、系列剧接口等文档
 
 - 内容接口来自红果官方客户端的公开接口；协议适配、签名和界面由本项目维护。
 - 第三方依赖（Python、JRE、FFmpeg、PyAV、unicorn 等）的许可证随运行时保留，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-- 题材、评论和可选画质以实际片源与上游接口为准；离线时只能查看本机记录。
+- 题材、评论和可选画质以实际片源与服务端接口为准；离线时只能查看本机记录。
