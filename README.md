@@ -1,91 +1,61 @@
 # 红果桌面
 
-在电脑大屏上看短剧：精选找剧、1080P 播放、实时搜索与多季连播。支持真人短剧、漫剧和 AI 剧，提供深色、浅色与系统主题。
+Windows 上的红果短剧桌面客户端：Electron + React 界面，配一个本机的 Python 内容服务。支持真人短剧、漫剧和 AI 剧。
 
-**[下载 Windows 安装包](https://github.com/dddmiku/hongguo-desktop/releases/latest)** · [使用与安装](#安装与使用) · [问题反馈](https://github.com/dddmiku/hongguo-desktop/issues) · [电视版](https://github.com/dddmiku/hongguo-tv)
+**[下载最新版](https://github.com/sycy1092/hongguo-desktop/releases/latest)** · [更新日志](CHANGELOG.md) · [问题反馈](https://github.com/sycy1092/hongguo-desktop/issues) · [怎么发更新](docs/update-release.md)
 
-## 界面预览
+当前版本以 [package.json](package.json) 的 `version` 为准（目前 1.11.34）。
 
-精选首页，把热播、新上架和真实海报放在一起，打开就能挑剧。
+## 功能
 
-[![精选发现首页](docs/screenshots/home.png)](docs/screenshots/home.png)
+### 找剧
 
-<table>
-  <tr>
-    <td width="33%" align="center"><a href="docs/screenshots/playback.webp"><img src="docs/screenshots/playback.webp" alt="1080P 播放、弹幕与选集" width="300"></a><br><strong>1080P 播放与弹幕</strong><br>画质、倍速、选集随手切换</td>
-    <td width="33%" align="center"><a href="docs/screenshots/search.webp"><img src="docs/screenshots/search.webp" alt="输入剧名即时显示搜索建议与海报" width="300"></a><br><strong>边输入，边找剧</strong><br>实时建议，直接打开剧集</td>
-    <td width="33%" align="center"><a href="docs/screenshots/seasons.webp"><img src="docs/screenshots/seasons.webp" alt="六季作品的海报、真实集数和当前季" width="300"></a><br><strong>全部季一眼看全</strong><br>查看每季集数，直接切季</td>
-  </tr>
-</table>
+- 发现、为你推荐、排行榜、探索片库、预约五个入口；支持按真人短剧 / 漫剧 / AI 剧筛选。
+- 顶部搜索框边输入边出建议，可直接打开详情；回车进完整搜索页，支持翻页。
+- 详情页展示全部季概览（每季官方季号、集数、热度）和每季剧集，可直接切到某一季。
 
-点击图片可查看原图。
+### 播放
+
+- 播放页默认是窗口布局：左上角浮层显示剧名、集数、简介和返回，右侧竖排操作栏放收藏、复制剧名、分享、评论、弹幕和简介；按 T 或点按钮进入全屏，Esc 返回。
+- **选集抽屉有三个页签：简介 / 选集 / 系列剧。**
+  - 选集：集数格子。**绿点**表示这一集的 HLS 切片已按当前画质就绪，点开即播；**对勾**表示这一集在本机播过。
+  - 系列剧：读官方 `plan/v` 返回的「系列剧」单元，列出该剧每一季（季号、集数、热度）和该季简介；当前季高亮，点「播放」切到该季第一集。
+  - 还没上线的一季（集数为 0）会显示「未上线」和**预约**按钮。
+- **画质完全跟随设置**：设置里选 auto / 1080p / 720p / 540p / 480p，起播、预取、切集都用同一档，不再自动降档。
+- **预取**：开始播放后，后台会预取后面最多 5 集的片源（只下载整集源文件，不占转码位）。已转好切片的集切换是毫秒级，没转过的集切换时最多一次转码/封装。
+- **解码路径**：能力探测通过且本机实测能解 HEVC 时，直接封装原片（HEVC 直通，不重新编码，单集约 1～4 秒就绪）；解不了时自动走 H.264 兼容转码（libx264 ultrafast，4 线程，1080P 一集约 30～55 秒）。
+  - HEVC 解码失败会被记住，同一版本 6 小时内不再尝试；过期或升级后自动重试。
+  - 设置 → 播放偏好 里有「播放方式」一行，直接显示当前是 **HEVC 直通** 还是 **兼容转码**。
+- 多季自动衔接：季末提前准备下一季首集并自动播放；官方关联不明确时停止自动跨季，不猜。
+- 自动连播、倍速、全屏/小窗、老板键、窗口与托盘、弹幕（开关、字号、透明度、区域、密度、本机屏蔽词）、评论。
+- 断网/隐藏窗口会暂停并停止后台预取，恢复后接着放；手动暂停保持暂停。
+
+### 账号与数据
+
+- **登录只有红果 App 扫码**（1.11.24 起去掉了手机验证码登录）。扫码确认后自动读取并同步历史和收藏，观众号、昵称与手机端一致。
+- 观看历史完整保存在本机 SQLite（`history.sqlite3`），按真实观看时间分组，可搜索、筛选、分页，不按固定条数淘汰。
+- 登录后观看历史和续播进度同时写云端（`read_history/update` + `read_progress/upload`），手机端、桌面端互通；切集/退出时保存，长时间播放每 60 秒保存一次。
+- 收藏、上线预约：按日期看即将开播的剧并预约，登录后可查已预约、取消和预约记录；开播提醒仍由手机红果发送。
+- 缓存：源文件缓存 + HLS 切片缓存；空间上限可调（1～32 GB），可手动清空闲置缓存。本地历史、收藏和登录状态不受清理影响。
+
+### 更新
+
+- 设置 → 关于红果桌面 → 检查更新：从本仓库 GitHub Releases 读取 `latest.json`，比对版本后下载安装包，**校验 SHA-256** 再安装。下载会先试 GitHub 加速镜像再直连。
+- 自己发版不需要服务器：打包装好后上传安装包与 `latest.json` 到 GitHub Releases 即可，步骤见 [docs/update-release.md](docs/update-release.md)。
 
 ## 安装与使用
 
-Windows PC 的源码、下载、更新和反馈在本仓库独立维护。Android TV / 电视盒子请使用 [hongguo-tv](https://github.com/dddmiku/hongguo-tv)。旧混合仓库自 **2026 年 11 月 7 日**起停止维护，详见 [停止维护与迁移说明](docs/legacy-retirement.md)。
-
-在 [GitHub Releases](https://github.com/dddmiku/hongguo-desktop/releases) 下载最新 `hongguo-*-setup.exe`，按向导安装。安装包自带播放所需运行时，无需另装 Python、Java 或 FFmpeg。
-
-常用功能：
-
-- 播放页默认是窗口布局：顶部应用栏、左上角浮层显示剧名与集数（返回、简介都在浮层里），右侧竖排操作栏放收藏、复制剧名、分享、评论、弹幕设置和简介。按 T 或点监视图标进入窗口全屏，画面铺满窗口；Esc 返回。
-
-- 精选发现、推荐、排行榜与片库探索，支持真人短剧、漫剧和 AI 剧筛选。发现展示热播、新上架与主题片单，完整分类筛选在探索片库。
-- 顶部边输入边显示最多八部相关作品，可直接打开详情；失焦或 Esc 收起，方向键和 Enter 选择，Ctrl K 聚焦。中文输入法确认后查询，过期回复不覆盖当前输入。
-- 提交关键词可进入完整搜索页，优先使用手机短剧结果，并按游标继续加载后续作品；手机搜索不可用时尝试官网备用结果。
-- 剧集详情、选集播放、画质和倍速切换、自动连播及后续剧集预取。选集格子里，右上角绿点表示片源已在本地、左上角对勾表示这一集播过；打开抽屉会同时按首选和降一档画质查询缓存。
-- 起播按“本地有哪档就用哪档”选画质：依次探测首选、降一档、再降一档，命中即用；都不在本地时按降一档下载。本集播放稳定 8 秒后预取后面 3 集，预取也用降一档画质，慢链路上能在一集播完前下完，切下一集基本秒开。
-- 搜索完整剧名暂时失败时尝试可识别的主标题；后续结果未能加载时保留已有作品并提供重试，不用无关推荐填充搜索结果。
-- 详情与播放页均显示全部季概览和每季真实集数；播放页选集下方点击季卡即可直接切到该季首集，当前季高亮。季末提前准备下一季首集并自动续播，官方季关联有歧义时停止自动跨季。
-- 多季作品继续核对后续关联；尚未确认补齐时显示“已找到”及刷新入口，保留已验证的季和各季真实集数，自动续播不跨过缺失季。
-- 打开详情时提前准备最近观看的剧集与播放器，首次画面准备期间显示海报；慢速片源按需使用两个下载连接，快速连接直接复用。完整片尾发生音视频末尾停顿时自动恢复续播，手动暂停及关闭连播时按用户设置处理。
-- 本地观看记录与收藏；登录后读取并同步账号数据。
-- 上线预约：按日期浏览即将开播的剧集并预约，登录后查看已预约、取消预约和预约记录；预约过的剧开播后仍留在本机记录里。开播提醒仍由手机红果按原规则发送。
-- 手机验证码或正版红果 App 扫码登录，手机确认后自动连接历史和收藏。
-- 观看历史完整保存到 SQLite，按真实时间分组，可搜索、筛选及分页，不按固定条数淘汰。
-- 登录后首页“接着看”、历史和收藏静默同步手机记录：返回首页、恢复窗口和联网时自动检查，前台每两分钟刷新，隐藏或断网时暂停。已展开的历史分页和筛选保持原位。
-- 评论、窗口与托盘操作、老板键、缓存限额和清理、诊断导出与更新检查。
-- 手机端真实弹幕随剧集进度显示；支持 D 开关、字号、透明度、区域、密度和本机屏蔽词。
-- 弹幕直接按原始播放时间入场，轨道分散选择并保持同轨间距。密度只筛选当时可显示的内容，不把弹幕排队延迟到后面的剧情。
-- 播放中进入账号、设置或片库会保留当前剧集，暂停后可以从“返回播放”继续；最小化会暂停并停止后台预取，恢复窗口沿用原视频和位置，手动暂停仍保持暂停。
-
-1.2.2 根据实际显卡解码能力选择播放路径：支持流畅硬解的 HEVC 与兼容 H.264 原视频直接封装，不额外重编码；不满足条件时自动采用 H.264 兼容转码。最多一个视频转换任务并行，输入解码与软件编码都限为两线程，后台槽只准备下一集的少量数据。8GB 内存与八代 i5 是优化目标，实际体验仍取决于显卡解码能力、驱动、片源及同时运行的应用，当前验收机不是八代 i5。
-
-题材、评论和可选画质以实际片源及上游接口为准。无网络时可查看本机记录；首次播放与在线同步仍需要联网。
-
-### 播放取源（1.9 起）
-
-上游把播放地址接口改成了只认手机 SDK 会话签名的形式，原来基于网页签名的请求会拿到 **HTTP 200 空响应**，表现为每集都提示“官网播放线路暂时不可用”。现在取源直接走移植过来的 SDK v5 链路：
-
-- 本机注册一个匿名设备（`%APPDATA%\红果桌面\playback-spare.dpapi`），换取一次 SDK 会话（token + ladon，`playback-sdk-v5.dpapi`）；
-- 每次取源用 X-Medusa 签名请求播放地址，拿到 360P–1080P 五档片源后交给原有的下载、解密、切片流程；
-- 签名素材（SDK 镜像 4.4 MB 与配置）随客户端分发，SDK 摘要核心所需的 unicorn 运行时也一并内置，不需要联网下载；
-- 摘要核心按进程缓存复用，取源顺序是“v5 优先、网页签名兜底”，避免在已失效的通道上白等。
-
-本机实测（同一台机器、CDN 单连接约 3.3 MB/s）：单集冷启动从 35.5 秒降到 1.5～4.7 秒，播放地址查询从 9.2 秒降到约 1 秒；已预取的集在 1 秒内出画面。链路较慢时以 `%APPDATA%\红果桌面\service.log` 里的 `[media] ready epN in Xs` 为准。
-
-1.4.0 增加实时搜索建议与完整搜索分页，修复国内手机签名、后续集取流与断线恢复。
-
-1.9 起播放取源改走 SDK v5 会话签名（见上一节）；1.10 把播放页改成窗口布局，新增右侧操作栏和选集“已播放”标记。具体版本差异见 [更新日志](CHANGELOG.md)。
-
-### 旧版用户
-
-新客户端的初代正式版本是 **1.0.0**，与旧客户端的 1.9.x 版本序列独立。旧版从原更新入口获取 **1.9.15 兼容桥**，安装后运行红果桌面 **1.2.2**；兼容桥的编号仅供旧更新器比较，不是新应用版本。
-
-在旧客户端点击“检查更新”即可按提示迁移。旧版会缓存更新结果；若刚检查过仍显示旧结果，请从托盘完全退出客户端后重新打开再检查。新客户端安装后，更新入口自动使用本仓库。
-
-新安装包与界面的版本一致，运行时 ZIP 另行固定版本和摘要。新客户端使用独立应用 ID 和安装目录，首次启动只读导入旧历史、收藏和可用登录会话，已有账号与记录在后续覆盖升级时保留。
-
-导入不会把旧历史加入待上传队列，也不会重写云端进度。已核验的旧 SQLite 历史表没有秒级位置，导入后从对应集的开头继续；旧 WebView 的画质、倍速和自动连播偏好采用只读 LevelDB 解析导入，无法验证的数据保留新版默认值。详见 [迁移说明](docs/migration.md)。
+- 系统：Windows 10/11 x64。
+- 在 [GitHub Releases](https://github.com/sycy1092/hongguo-desktop/releases) 下载最新 `hongguo-*-setup.exe`，按向导安装。
+- 安装包自带播放所需运行时，无需另装 Python、Java 或 FFmpeg。
+- **1.11.33 及更早版本的客户端更新源还指向原作者仓库**，要手动装一次 1.11.34 及以后的版本，之后才能从本仓库的 Releases 收到更新。
 
 ## 从源码构建
-
-客户端由 **Electron + React + TypeScript** 和独立 Python 内容服务组成，界面与内容服务从源码构建。
 
 环境：Windows x64、Node.js 22 或更新版本、Python 3.11 或更新版本。
 
 ```powershell
-git clone https://github.com/dddmiku/hongguo-desktop.git
+git clone https://github.com/sycy1092/hongguo-desktop.git
 cd hongguo-desktop
 npm ci
 python tools/bootstrap-runtime.py
@@ -93,18 +63,21 @@ npm run build
 npm start
 ```
 
-`bootstrap-runtime.py` 从 `runtime-manifest.json` 指定的本项目 Release 下载 `runtime-win-x64.zip`，优先尝试国内加速源，按完整 SHA-256 校验后安全解压到 `runtime/`。下载与展开产物都位于项目 `_work/`，不使用系统临时目录。运行时包含第三方许可证。
-
-检查已安装运行时，或生成安装包：
+- `tools/bootstrap-runtime.py` 按 `runtime-manifest.json` 下载 `runtime-win-x64.zip`（目前清单指向 v1.4.0 的运行时），校验 SHA-256 后解压到 `runtime/`（构建用，不入 Git）。
+- 检查运行时 / 打安装包：
 
 ```powershell
 python tools/bootstrap-runtime.py --check
 npm run package
 ```
 
-安装包输出到 `release/`。发布源码不跟踪便携运行时；运行时 ZIP 和固定摘要使普通克隆环境可以取得与该源码版本配套的依赖。`tools/prepare_runtime.py` 是维护者在本机整理发行运行时的工具，普通开发者无需旧客户端目录，只使用 bootstrap。
+安装包输出到 `release/`。打完包生成更新清单（按安装包现算 SHA-256，并取 CHANGELOG 里本版说明）：
 
-## 验证
+```powershell
+node tools\make-update-feed.mjs
+```
+
+## 测试
 
 ```powershell
 npm run typecheck
@@ -113,39 +86,32 @@ python -m pip install -r service/requirements.txt httpx2
 python -m unittest discover -s service/tests -v
 ```
 
-自动测试使用隔离文件、合成 SQLite 和接口替身，覆盖本地持久化、迁移、服务生命周期、接口契约与媒体任务管理。它们不发送真实短信，不登录真实账号，不向云端写入进度。
+自动测试使用隔离文件、合成 SQLite 和接口替身，不登录真实账号、不写云端进度。GitHub Actions（`.github/workflows/ci.yml`）在 Windows 上跑这些检查，并可手动触发打包安装包（只作 Actions artifact，不自动发 Release）。
 
-开发验收包含实际 Electron 客户端与真实片单、播放、切集、主题和本地库操作。**真实短信登录和 MFA 验证仍需要实际账号测试，不能由自动测试或现有会话恢复代替。** 最新截图可见 [界面截图目录](docs/screenshots/)。
-
-GitHub Actions 在 Windows 上运行类型检查、前端/主进程测试和 Python 服务测试。手动触发工作流并勾选安装包构建后，下载运行时、构建 NSIS 安装包并作为 Actions artifact 保存；工作流不会自动公开发布 Release。
-
-## 版本迭代
-
-从 1.0.0 开始，新客户端遵循 SemVer 的 `主版本.次版本.修订版本`：
-
-- **主版本（major）**：破坏兼容性，或明确的重大产品代际变化。
-- **次版本（minor）**：保持兼容的新增功能。
-- **修订版本（patch）**：修复缺陷、性能与外观优化，保持现有功能和数据兼容。
-
-一般修复与优化按修订版本递增，新增功能按次版本递增。没有破坏兼容或明确产品代际变化时，不随意跳主版本。旧版的 1.9.10 兼容桥不参与新客户端的版本递增。
-
-每个版本改了什么见 [更新日志](CHANGELOG.md)。当前源码版本以 `package.json` 的 `version` 为准。
-
-## 目录与依赖
+## 目录
 
 ```text
-electron/            桌面主进程、受限 preload bridge、本地存储、服务监督与迁移
-src/                 React 界面、播放器与主题
+electron/            主进程、受限 preload bridge、本地存储、服务监督、更新器
+src/                 React 界面、播放器、弹幕、主题
 shared/              跨层 TypeScript 数据契约
-service/             独立 Python 网关、内容适配与媒体服务
-service/vendor/      已使用的第三方协议/解密实现
-service/vendor/phone 播放签名协议模块（设备注册、X-Medusa 会话与播放请求）
-service/vendor/libs  内置的 unicorn 模拟器（SDK 摘要核心使用）
-service/vendor/sdk-assets  随包分发的 SDK 签名素材
-runtime/             经清单校验的便携运行时，不纳入源码 Git
-runtime-manifest.json 配套运行时的 URL、版本与 SHA-256
-tools/               构建与运行时准备工具
-docs/                架构、迁移及真实客户端截图
+service/             独立 Python 网关、内容适配与媒体服务（下载/转码/HLS）
+service/vendor/      第三方协议与签名实现（SDK v5 设备注册、X-Medusa 签名）
+runtime/             经清单校验的便携运行时（不入 Git）
+tools/               构建、运行时准备、发布清单与 QA 脚本
+docs/                架构、更新发布、系列剧接口等文档
 ```
 
-内容适配层复用了现有协议 SDK 和签名依赖；界面、Electron 外壳、服务网关、媒体任务和本地存储均在新仓库中维护。第三方依赖包括 Python、JRE、FFmpeg、PyAV 与签名组件，其许可证随运行时保留；这些依赖不是本项目原创代码。更详细的边界见 [架构说明](docs/architecture.md)。
+## 文档
+
+- [docs/architecture.md](docs/architecture.md) — 整体架构与数据流
+- [docs/update-release.md](docs/update-release.md) — 用 GitHub Releases 发更新
+- [docs/系列剧接口.md](docs/系列剧接口.md) — 官方「系列剧」季列表接口的抓包结论
+- [docs/reservations.md](docs/reservations.md) — 上线预约接口
+- [docs/migration.md](docs/migration.md) — 旧版数据迁移
+- [CHANGELOG.md](CHANGELOG.md) — 每个版本的改动
+
+## 说明
+
+- 内容接口来自红果官方客户端的公开接口；协议适配、签名和界面由本项目维护。
+- 第三方依赖（Python、JRE、FFmpeg、PyAV、unicorn 等）的许可证随运行时保留，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 题材、评论和可选画质以实际片源与上游接口为准；离线时只能查看本机记录。
