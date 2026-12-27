@@ -46,9 +46,9 @@ def build_playback_v5(context, video, milliseconds):
                   is_android_pad_screen='0', host_abi='arm64-v8a', ac='wifi', app_name='novelread')
     names = ('device_platform os ssmix cdid channel aid app_name version_code version_name '
              'manifest_version_code update_version_code resolution dpi device_type device_brand '
-             'language os_api os_version ac host_abi dragon_device_type pv_player compliance_status '
-             'need_personal_recommend player_so_load is_android_pad_screen rom_version '
-             'is_64_runtime is_64_device is_x86_device device_id iid klink_egdi').split()
+             'language os_api os_version ac is_64_runtime is_64_device host_abi dragon_device_type '
+             'pv_player is_x86_device compliance_status need_personal_recommend player_so_load '
+             'is_android_pad_screen rom_version iid device_id klink_egdi').split()
     query = urlencode([(name, params[name]) for name in names if params.get(name)], quote_via=quote, safe='*').encode('ascii')
     # 7.4.7.32 player 场景契约（上游 1.5.44）：保留当前一集与全部清晰度定义。
     payload = {'biz_param': {
@@ -65,4 +65,12 @@ def build_playback_v5(context, video, milliseconds):
         'X-TT-Store-Region': 'cn-sc', 'X-TT-Store-Region-Src': 'uid',
         'X-SS-REQ-TICKET': str(milliseconds), 'lc': '101', 'passport-sdk-version': '5051452',
         'sdk-version': '2', 'x-xs-from-web': '0'}
+    # 匿名设备注册下发的 cookie 与 install_id 一起走 Cookie 头。
+    cookie_parts = ['install_id=' + params['iid']]
+    for name in ('odin_tt', 'ttreq', 'store-region'):
+        value = cookies.get(name)
+        if isinstance(value, str) and value:
+            cookie_parts.append(f'{name}={value}')
+    cookie_parts.append('store-region-src=did')
+    headers['Cookie'] = '; '.join(cookie_parts)
     return base_url, headers, body
