@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.11.42 · 2026-12-27
+
+- 修好 v5 播放取源偶发/持续 HTTP 200 空响应：1.5.44 之后上游的播放模型请求实际走 `_api_once` 的通用 legacy `/sign`（unidbg 签名器），并不走 `/sign-v5`。改回用 legacy `/sign` 签模型请求后，真实返回了 `video_model`（实测 lookup 2.0 秒成功）。
+- 模型路由直接用 `POST /novel/player/multi_video_model/v1/`（`mixed_video_id_map` 键 `1` = 短剧），不再先打会返回空正文的 `player/v1`；query 带 `ts/_rticket`，74732 画像、`klink_egdi`、74732 原生注册与 UI 保持一致。
+
 ## 1.11.41 · 2026-12-27
 
 - 测试构建（本地分支 `v5-native-signer`）：v5 播放取源改用原生 `/sign-v5` 便携 V5 签名器，设备身份改用 74732 画像并经 TtEncryptLeaf 原生注册，携带 `klink_egdi`。用于登录后实测取源是否恢复正常。

@@ -145,19 +145,26 @@ def _lookup_once(data_dir, context, video, *, allow_download=False, donor=None, 
         raise PlaybackV5Error("session", str(error)) from error
     except Exception as error:  # noqa: BLE001
         raise PlaybackV5Error("session", str(error)[:120]) from error
-    # 模型请求改由本机签名进程的 /sign-v5（原生 74732 便携 V5 签名器）签名：
-    # 我们这边只准备规范 base URL、gzip JSON 和内容头，安全头由签名器生成。
+    # 1.5.44 之后上游的播放模型请求实际上走 _api_once 的通用 legacy 签名（本机 /sign
+    # 的 unidbg 签名器）：sign_v5 在源码里只剩定义、没有调用点。模型路由也直接用
+    # POST /novel/player/multi_video_model/v1/（mixed_video_id_map 键 1=短剧）。
+    # 之前走的 /sign-v5 + player/v1 "新契约"在实测里一直回 HTTP 200 空正文。
     import hashlib
     from vendor import hongguo
-    base_url, headers, body = build_playback_v5(context, str(video), int(time.time() * 1000))
+    milliseconds = int(time.time() * 1000)
+    base_url, headers, body = build_playback_v5(context, str(video), milliseconds)
+    from phone_playback_request_v5 import legacy_multi_playback
+    url, headers, body = legacy_multi_playback(base_url, headers, str(video))
+    # legacy sign 的 URL 要带 ts & _rticket（build_url 的 include_ticket 格式）。
+    url = url + "&ts=%d&_rticket=%d" % (milliseconds // 1000, milliseconds)
+    headers = {**headers, "x-ss-stub": hashlib.md5(body).hexdigest().upper()}
     try:
-        signed_url, security_headers = hongguo.sign_v5(
-            base_url, {"x-ss-stub": hashlib.md5(body).hexdigest().upper()}, body)
-    except hongguo.V5SigningError as error:
+        signed_headers = hongguo.sign(url, {key.lower(): value for key, value in headers.items()}, body)
+    except Exception as error:  # noqa: BLE001
         raise PlaybackV5Error("signer", str(error)[:160]) from error
-    signed_headers = {**headers, **security_headers}
+    merged_headers = {**headers, **{str(key).lower(): value for key, value in signed_headers.items()}}
     try:
-        response = requests.post(signed_url, data=body, headers=signed_headers,
+        response = requests.post(url, data=body, headers=merged_headers,
                                  timeout=timeout, allow_redirects=False)
     except requests.RequestException as error:
         raise PlaybackV5Error("upstream-http") from error
@@ -165,27 +172,6 @@ def _lookup_once(data_dir, context, video, *, allow_download=False, donor=None, 
         if response.status_code != 200:
             raise PlaybackV5Error("upstream-http", http_status=response.status_code)
         payload = response.content
-    if not payload:
-        # 上游 1.5.52 实测：player/v1 会返回 HTTP 200 空正文，接着换它自带的兼容路由
-        # POST /novel/player/multi_video_model/v1/（biz_param 与 mixed_video_id_map
-        # 的键都不同：键 1 = 短剧）就能拿到真实模型。
-        from phone_playback_request_v5 import legacy_multi_playback
-        multi_url, multi_headers, multi_body = legacy_multi_playback(base_url, headers, str(video))
-        try:
-            multi_signed, multi_security = hongguo.sign_v5(
-                multi_url, {"x-ss-stub": hashlib.md5(multi_body).hexdigest().upper()}, multi_body)
-        except hongguo.V5SigningError as error:
-            raise PlaybackV5Error("signer", str(error)[:160]) from error
-        try:
-            multi_response = requests.post(multi_signed, data=multi_body,
-                                           headers={**multi_headers, **multi_security},
-                                           timeout=timeout, allow_redirects=False)
-        except requests.RequestException as error:
-            raise PlaybackV5Error("upstream-http") from error
-        with multi_response:
-            if multi_response.status_code != 200:
-                raise PlaybackV5Error("upstream-http", http_status=multi_response.status_code)
-            payload = multi_response.content
     if not payload:
         raise PlaybackV5Error("upstream-empty", http_status=200, body_bytes=0)
     if len(payload) > MAX_BODY:
