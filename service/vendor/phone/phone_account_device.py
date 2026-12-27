@@ -41,12 +41,11 @@ class TT(VendorTT):
 
 REGISTER_URL = "https://log.snssdk.com/service/2/device_register/"
 MAX_RESPONSE = 2 * 1024 * 1024
-VERSION_CODE = 73932
-VERSION_NAME = "7.3.9.32"
+VERSION_CODE = 74732
+VERSION_NAME = "7.4.7.32"
 USER_AGENT = (
-    "com.phoenix.read/73932 (Linux; U; Android 14; zh_CN; Xiaomi 14; "
-    "Build/UKQ1.230804.001; Cronet/TTNetVersion:8d40f833 "
-    "QuicVersion:462f352c 2026-08-31)"
+    "com.phoenix.read/74732 (Linux; U; Android 15; zh_CN_#Hans; V2364A; "
+    "Build/V417IR;tt-ok/3.12.13.20)"
 )
 COOKIE_NAMES = {"odin_tt", "ttreq", "store-region", "store-region-src"}
 
@@ -66,18 +65,69 @@ def valid_id(value: object) -> bool:
     )
 
 
+def _native_registration_assets():
+    """上游 1.5.44 的原生注册编码器：libEncryptor.so + TtEncryptLeaf jar（随 runtime 分发）。"""
+    runtime = Path(os.environ.get("HG_RUNTIME_DIR") or Path(__file__).resolve().parents[3] / "runtime")
+    java = runtime / "jre" / "bin" / ("java.exe" if os.name == "nt" else "java")
+    assets = (runtime / "capture" / "registration" / "libEncryptor.so",
+              runtime / "sign" / "registration-encoder.jar",
+              runtime / "sign" / "unidbg-sign.jar", java)
+    return assets if all(path.is_file() for path in assets) else None
+
+
+def _native_registration(ms, cdid, openudid, params):
+    assets = _native_registration_assets()
+    if assets is None:
+        return None
+    import subprocess
+    lib, leaf, dependency, java = (str(path) for path in assets)
+    data = Path(os.environ.get("HG_DATA_DIR") or (Path(__file__).resolve().parents[3] / "_work"))
+    temporary = data / "registration-temp"
+    temporary.mkdir(parents=True, exist_ok=True)
+    req_id = str(uuid.uuid4())
+    header = {
+        "aid": 8662, "channel": params["channel"], "package": "com.phoenix.read", "app_name": "novelread",
+        "sdk_version": "6.18.0", "sdk_flavor": "cnInner", "git_hash": "30e8a4b", "os_version": "15",
+        "app_version": VERSION_NAME, "device_model": "V2364A", "device_brand": "vivo",
+        "device_manufacturer": "vivo", "cpu_abi": "arm64-v8a", "rom_version": "V417IR release-keys",
+        "language": "zh", "resolution": "1440*2560", "version_code": 74732, "update_version_code": 74732,
+        "manifest_version_code": 74732, "sdk_version_code": 403024451, "sdk_target_version": 30,
+        "os_api": 35, "os": "Android", "device_platform": "android", "app_version_minor": "",
+        "not_request_sender": 1, "guest_mode": 0, "release_build": "", "cdid": cdid, "req_id": req_id,
+        "clientudid": str(uuid.uuid4()), "openudid": openudid, "tz_name": "Asia/Shanghai",
+        "tz_offset": 28800, "timezone": 8,
+    }
+    raw = json.dumps({"magic_tag": "ss_app_log", "header": header, "_gen_time": ms},
+                     ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(raw) > 65536:
+        raise InitializationError("registration-too-large")
+    try:
+        process = subprocess.run([java, "-Djava.io.tmpdir=" + str(temporary), "-Djna.tmpdir=" + str(temporary),
+            "-Xmx256m", "-cp", os.pathsep.join((leaf, dependency)),
+            "com.hongguo.registration.TtEncryptLeaf", lib, str(data / "registration-encoder-root")],
+            input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception:
+        raise InitializationError("registration-encode-failed") from None
+    if process.returncode != 0 or not process.stdout or len(process.stdout) > 1048576:
+        raise InitializationError("registration-encode-failed")
+    url = REGISTER_URL + "?" + urlencode({"req_id": req_id, "tt_data": "a"})
+    headers = {"Content-Type": "application/octet-stream;tt-data=a", "User-Agent": USER_AGENT}
+    return url, process.stdout, headers
+
+
 def prepare_registration(now_ms: int | None = None) -> tuple[str, bytes, dict, dict]:
     """Build a fresh device request; time units and identity fields stay consistent."""
     verify_dependency()
     ms = int(time.time() * 1000) if now_ms is None else now_ms
     cdid, openudid = str(uuid.uuid4()), secrets.token_hex(8)
     params = {
-        "aid": "8662", "app_name": "novelread", "channel": "xiaomi_8662_64",
+        "aid": "8662", "app_name": "novelread", "channel": "seo_laxin_pc_android",
         "version_code": str(VERSION_CODE), "version_name": VERSION_NAME,
         "manifest_version_code": str(VERSION_CODE), "update_version_code": str(VERSION_CODE),
         "device_platform": "android", "os": "android", "ssmix": "a",
-        "device_type": "23127PN0CC", "device_brand": "xiaomi", "os_api": "34", "os_version": "14",
-        "resolution": "1200*2670", "dpi": "460", "ac": "wifi", "language": "zh",
+        "device_type": "V2364A", "device_brand": "vivo", "os_api": "35", "os_version": "15",
+        "resolution": "1440*2560", "dpi": "640", "ac": "wifi", "language": "zh",
         "openudid": openudid, "cdid": cdid, "tt_data": "a", "_rticket": str(ms), "ts": str(ms // 1000),
         "package": "com.phoenix.read", "first_launch_timestamp": str(ms // 1000),
         "last_deeplink_update_version_code": "0", "cpu_support64": "true", "host_abi": "arm64-v8a",
@@ -85,29 +135,36 @@ def prepare_registration(now_ms: int | None = None) -> tuple[str, bytes, dict, d
         "is_preinstall": "0", "need_personal_recommend": "1", "is_android_pad": "0",
         "is_android_fold": "0", "md": "0", "cronet_version": "8d40f833_2026-03-03",
         "ttnet_version": "4.2.243.31-douyin", "use_store_region_cookie": "1",
+        "rom_version": "V417IR release-keys",
+        "sdk_version_code": "403024451", "sdk_target_version": "30", "sdk_version": "6.18.0",
+        "sdk_flavor": "cnInner", "git_hash": "30e8a4b",
     }
     header = {
         "access": "wifi", "aid": 8662, "app_version": VERSION_NAME, "app_version_minor": "",
         "apk_first_install_time": ms, "cdid": cdid, "channel": params["channel"],
-        "clientudid": str(uuid.uuid4()), "cpu_abi": "arm64-v8a", "density_dpi": 460,
-        "device_brand": "xiaomi", "device_category": "phone", "device_manufacturer": "Xiaomi",
-        "device_model": "Xiaomi 14", "device_platform": "android", "display_density": "xxhdpi",
-        "display_name": "红果短剧", "git_hash": "fe95b95", "guest_mode": 0, "ipv6_list": [],
+        "clientudid": str(uuid.uuid4()), "cpu_abi": "arm64-v8a", "density_dpi": 640,
+        "device_brand": "vivo", "device_category": "phone", "device_manufacturer": "vivo",
+        "device_model": "V2364A", "device_platform": "android", "display_density": "xxxhdpi",
+        "display_name": "红果短剧", "git_hash": "30e8a4b", "guest_mode": 0, "ipv6_list": [],
         "is_system_app": 0, "language": "zh", "manifest_version_code": VERSION_CODE,
         "not_request_sender": 0, "oaid_may_support": True, "openudid": openudid, "os": "Android",
-        "os_api": 34, "os_version": "14", "package": "com.phoenix.read", "region": "CN",
-        "release_build": "UKQ1.230804.001_1701234567", "req_id": str(uuid.uuid4()),
-        "resolution": "2670x1200", "rom": "hyperos", "rom_version": "OS1.0.32.0.UNCCNXM",
-        "sdk_flavor": "china", "sdk_target_version": 29, "sdk_version": "3.7.3-rc.116-douyin",
+        "os_api": 35, "os_version": "15", "package": "com.phoenix.read", "region": "CN",
+        "release_build": "V417IR", "req_id": str(uuid.uuid4()),
+        "resolution": "2560x1440", "rom": "originos", "rom_version": "V417IR release-keys",
+        "sdk_flavor": "cnInner", "sdk_target_version": 30, "sdk_version": "6.18.0",
         "sig_hash": "aea615ab910015038f73c47e45d21466", "sim_serial_number": [],
         "timezone": 8, "tz_name": "Asia/Shanghai", "tz_offset": 28800,
         "update_version_code": VERSION_CODE, "version_code": VERSION_CODE,
         "custom": {
             "is_android_fold": 0, "filter_warn": 0, "is_android_pad": 0, "client_ipv4": "0.0.0.0",
-            "web_ua": "Mozilla/5.0 (Linux; Android 14; Xiaomi 14 Build/UKQ1.230804.001; wv) "
+            "web_ua": "Mozilla/5.0 (Linux; Android 15; V2364A Build/V417IR; wv) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36",
         },
     }
+    native = _native_registration(ms, cdid, openudid, params)
+    if native is not None:
+        url, body, headers = native
+        return url, body, headers, params
     payload = json.dumps({"magic_tag": "ss_app_log", "header": header, "_gen_time": ms},
                          ensure_ascii=False, separators=(",", ":"))
     body = TT().encrypt(payload)

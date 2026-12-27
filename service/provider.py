@@ -2138,7 +2138,7 @@ class Provider:
                 return tracks
             return None
         except Exception as error:  # noqa: BLE001
-            print(f"[media] v5 lookup failed {type(error).__name__} reason={getattr(error, 'reason', '')} {getattr(error, 'diagnostic', {})}", file=sys.stderr, flush=True)
+            print(f"[media] v5 lookup failed {type(error).__name__} reason={getattr(error, 'reason', '')} {ascii(str(error)[:160])} {getattr(error, 'diagnostic', {})}", file=sys.stderr, flush=True)
             return None
 
     def cached_episodes(self, series_id, quality="auto"):

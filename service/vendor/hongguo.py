@@ -128,9 +128,14 @@ def sign_v5(base_url, headers, body=None):
         base = _next_sign_server()
         try:
             response = session.post(base.rstrip('/') + '/sign-v5', json=payload, headers=auth_headers, timeout=20)
+            if response.status_code != 200:
+                import sys as _sys
+                print(f"[v5sign-debug] status={response.status_code} body={response.text[:200]}", file=_sys.stderr, flush=True)
             response.raise_for_status()
             result = response.json()
             if not isinstance(result, dict) or 'error' in result:
+                import sys as _sys
+                print(f"[v5sign-debug] result={str(result)[:200]}", file=_sys.stderr, flush=True)
                 continue
             url, signed = result.get('url'), result.get('headers')
             if not isinstance(url, str) or not isinstance(signed, dict) or '?' not in url:
@@ -139,7 +144,9 @@ def sign_v5(base_url, headers, body=None):
             if not all(isinstance(value, str) for value in lowered.values()):
                 continue
             return url, lowered
-        except Exception:
+        except Exception as _error:
+            import sys as _sys
+            print(f"[v5sign-debug] exception={type(_error).__name__} {str(_error)[:200]}", file=_sys.stderr, flush=True)
             continue
     raise V5SigningError('Owned V5 signing service is unavailable')
 
