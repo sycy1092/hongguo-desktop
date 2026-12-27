@@ -1,19 +1,21 @@
-"""Experimental anonymous playback framing bound to our own ready SDK session.
+"""Anonymous playback-model request framing for the native /sign-v5 signer.
 
-No transport, registration, account loading, or integration in existing playback.
+build_playback_v5() validates the anonymous SDK device context, builds the
+canonical base URL + gzip JSON body + content headers (everything except the
+security headers). The native signer appends ts/_rticket and returns the
+signed headers (x-argus/x-gorgon/x-helios/x-khronos/x-ladon/x-medusa...).
 """
 import gzip
 import json
 import re
 import secrets
 from urllib.parse import quote, urlencode
-from phone_sdk_bootstrap_v5 import sign_prepared_v5
 
-HOST = 'api5-normal-sinfonlineb.fqnovel.com'
+HOST = 'api5-normal-sinfonlinea.fqnovel.com'
 PATH = '/novel/player/multi_video_model/player/v1'
 
 
-def prepare_playback_v5(context, video, milliseconds, *, token, previous_ladon, materials, image, core):
+def build_playback_v5(context, video, milliseconds):
     if not isinstance(context, dict) or not isinstance(context.get('params'), dict):
         raise ValueError('invalid-playback-context')
     cookies = context.get('cookies', {})
@@ -33,26 +35,34 @@ def prepare_playback_v5(context, video, milliseconds, *, token, previous_ladon, 
         value = params.get(name)
         if not isinstance(value, str) or not value or len(value) > 256 or any(ord(c) < 32 or ord(c) > 126 for c in value):
             raise ValueError('invalid-playback-profile')
-    params.update(version_code='74332', version_name='7.4.3.32', update_version_code='74332',
-                  manifest_version_code='74332', device_platform='android', os='android',
-                  _rticket=str(milliseconds))
-    names = ('device_platform os ssmix _rticket cdid channel aid app_name version_code version_name '
+    params.update(version_code='74732', version_name='7.4.7.32', update_version_code='74732',
+                  manifest_version_code='74732', device_platform='android', os='android',
+                  # 上游 1.5.44 对齐的官方 7.4.7.32 播放画像。
+                  device_type='V2364A', device_brand='vivo', os_version='15', os_api='35',
+                  resolution='1440*2560', dpi='640', channel='seo_laxin_pc_android', language='zh',
+                  rom_version='V417IR release-keys', is_64_runtime='true', is_64_device='true',
+                  is_x86_device='false', dragon_device_type='phone', pv_player='74732',
+                  compliance_status='0', need_personal_recommend='1', player_so_load='1',
+                  is_android_pad_screen='0', host_abi='arm64-v8a', ac='wifi', app_name='novelread')
+    names = ('device_platform os ssmix cdid channel aid app_name version_code version_name '
              'manifest_version_code update_version_code resolution dpi device_type device_brand '
              'language os_api os_version ac host_abi dragon_device_type pv_player compliance_status '
-             'need_personal_recommend player_so_load is_android_pad_screen rom_version device_id iid klink_egdi').split()
+             'need_personal_recommend player_so_load is_android_pad_screen rom_version '
+             'is_64_runtime is_64_device is_x86_device device_id iid klink_egdi').split()
     query = urlencode([(name, params[name]) for name in names if params.get(name)], quote_via=quote, safe='*').encode('ascii')
-    # Existing app's media contract, preserving the one selected episode and
-    # all model definitions. Final compressed bytes are signed exactly once.
-    payload = {'dr_scene': 'player', 'mixed_video_id_map': {'1004': [video]}, 'biz_param': {
-        'detail_page_version': 0, 'device_level': 4, 'disable_digg_stat': False,
-        'need_all_video_definition': True, 'need_mp4_align': False, 'use_os_player': False,
-        'use_server_dns': False, 'video_platform': 1024}}
+    # 7.4.7.32 player 场景契约（上游 1.5.44）：保留当前一集与全部清晰度定义。
+    payload = {'biz_param': {
+        'detail_page_version': 0, 'device_level': 3, 'disable_digg_stat': False,
+        'disable_video_relate_book': False, 'need_all_video_definition': True,
+        'need_mp4_align': False, 'use_os_player': False, 'use_server_dns': True,
+        'use_server_dns_scene': 'cold_start_stage', 'video_platform': 1024},
+        'mixed_video_id_map': {'1004': [video]}, 'dr_scene': 'player'}
     body = gzip.compress(json.dumps(payload, separators=(',', ':')).encode(), mtime=0)
-    request = sign_prepared_v5(params, cookies, query, body, milliseconds, token=token,
-        previous_ladon=previous_ladon, materials=materials, image=image, core=core,
-        origin='https://' + HOST, path=PATH)
-    request.headers.update({'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip',
-        'Accept': 'application/json', 'X-Reading-Request': f'{milliseconds}-{100000000 + secrets.randbelow(900000000)}',
-        'X-TT-Store-Region': cookies.get('store-region') or 'cn', 'X-TT-Store-Region-Src': 'did',
-        'X-SS-REQ-TICKET': str(milliseconds)})
-    return request
+    base_url = 'https://' + HOST + PATH + '?' + query.decode('ascii')
+    headers = {'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip',
+        'Accept': 'application/json; charset=utf-8,application/x-protobuf', 'Accept-Encoding': 'gzip',
+        'X-Reading-Request': f'{milliseconds}-{100000000 + secrets.randbelow(900000000)}',
+        'X-TT-Store-Region': 'cn-sc', 'X-TT-Store-Region-Src': 'uid',
+        'X-SS-REQ-TICKET': str(milliseconds), 'lc': '101', 'passport-sdk-version': '5051452',
+        'sdk-version': '2', 'x-xs-from-web': '0'}
+    return base_url, headers, body

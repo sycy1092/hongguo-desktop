@@ -337,6 +337,7 @@ class OwnedSigner:
         self.root = runtime_dir
         self.process = None
         self.stdout_port = None
+        self.token = None
 
     def start(self, stop):
         java = self.root / "jre" / "bin" / ("java.exe" if os.name == "nt" else "java")
@@ -349,13 +350,24 @@ class OwnedSigner:
         if not java.is_file() or not jar.is_file() or not domestic.is_file() or any(
                 not (assets / name).is_file() for name in ("libmetasec_ml.so", "libc++_shared.so", "sdk-metadata.bin")):
             raise RuntimeError("Signing runtime is missing")
+        signer_token = secrets.token_hex(32)
         self.process = subprocess.Popen([str(java), "-Djava.net.preferIPv4Stack=true", "--add-opens",
             "java.base/java.lang=ALL-UNNAMED", "-Xmx512m", "-XX:+ExitOnOutOfMemoryError",
             "-Djava.io.tmpdir=" + str(temporary), "-Djna.tmpdir=" + str(temporary),
             "-Dhongguo.sign.data=" + str(data), "-cp", os.pathsep.join((str(domestic), str(jar))),
-            "com.hongguo.sign.DomesticSigner", str(assets), str(data)], cwd=jar.parent, stdin=subprocess.DEVNULL,
+            "com.hongguo.sign.DomesticSigner", str(assets), str(data)], cwd=jar.parent, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            # 新的签名进程（v5 播放签名）要求先从 stdin 读一行 Bearer token。
+            self.process.stdin.write((signer_token + "\n").encode("ascii"))
+            self.process.stdin.flush()
+            self.process.stdin.close()
+        except OSError:
+            self.process.terminate()
+            self.process = None
+            raise RuntimeError("Signing startup failed") from None
+        self.token = signer_token
 
         def drain():
             for line in iter(self.process.stdout.readline, b""):
@@ -452,7 +464,7 @@ def main():
         signer_url = signer.start(stop)
         if stop.is_set():
             return
-        provider = Provider.from_runtime(data, runtime, signer_url)
+        provider = Provider.from_runtime(data, runtime, signer_url, signer_token=signer.token)
         state["provider"] = provider
         from media import MediaManager
         import uvicorn

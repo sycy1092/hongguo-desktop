@@ -150,6 +150,7 @@ def sign_prepared_v5(params, cookies, query, body, milliseconds, *, materials, i
         raise ValueError('own-sdk-session-required')
     if (origin, path, bootstrap) not in (
             (ORIGIN, PATH, True),
+            ('https://api5-normal-sinfonlinea.fqnovel.com', '/novel/player/multi_video_model/player/v1', False),
             ('https://api5-normal-sinfonlineb.fqnovel.com', '/novel/player/multi_video_model/player/v1', False)):
         raise ValueError('unsupported-v5-experiment-route')
     seconds = milliseconds // 1000
@@ -181,8 +182,8 @@ def sign_prepared_v5(params, cookies, query, body, milliseconds, *, materials, i
         'X-Medusa': medusa, 'X-SS-STUB': hashlib.md5(body).hexdigest().upper(),
         'X-VC-Bdturing-SDK-Version': '4.0.3.cn',
         'X-TT-Trace-ID': f'00-{secrets.token_hex(16)}-{secrets.token_hex(8)}-01'}
-    headers['User-Agent'] = (f"com.phoenix.read/74332 (Linux; U; Android {params['os_version']}; zh_CN; "
-                             f"{params['device_type']}; Cronet/TTNetVersion:8d40f833_2026-03-03)")
+    headers['User-Agent'] = (f"com.phoenix.read/74732 (Linux; U; Android {params['os_version']}; zh_CN_#Hans; "
+                             f"{params['device_type']}; Build/V417IR;tt-ok/3.12.13.20)")
     selected = {'install_id': params['iid']}
     for name in ('odin_tt', 'ttreq', 'store-region'):
         value = cookies.get(name)

@@ -131,7 +131,7 @@ def lookup(data_dir, context, video, *, allow_download=False, donor=None, timeou
 def _lookup_once(data_dir, context, video, *, allow_download=False, donor=None, timeout=(8, 20)):
     from phone_sdk_materials_v5 import decode_app_config, read_sdk_image
     from phone_sdk_session_v5 import SessionStore, SdkSessionError, send_prepared
-    from phone_playback_request_v5 import prepare_playback_v5
+    from phone_playback_request_v5 import build_playback_v5
 
     assets = ensure_assets(data_dir, allow_download=allow_download, donor=donor)
     image_bytes = assets.image
@@ -145,18 +145,19 @@ def _lookup_once(data_dir, context, video, *, allow_download=False, donor=None, 
         raise PlaybackV5Error("session", str(error)) from error
     except Exception as error:  # noqa: BLE001
         raise PlaybackV5Error("session", str(error)[:120]) from error
-    request = prepare_playback_v5(
-        context,
-        str(video),
-        int(time.time() * 1000),
-        token=session["token"],
-        previous_ladon=session.get("ladon", 0),
-        materials=materials,
-        image=image,
-        core=core,
-    )
+    # 模型请求改由本机签名进程的 /sign-v5（原生 74732 便携 V5 签名器）签名：
+    # 我们这边只准备规范 base URL、gzip JSON 和内容头，安全头由签名器生成。
+    import hashlib
+    from vendor import hongguo
+    base_url, headers, body = build_playback_v5(context, str(video), int(time.time() * 1000))
     try:
-        response = requests.post(request.url, data=request.body, headers=request.headers,
+        signed_url, security_headers = hongguo.sign_v5(
+            base_url, {"x-ss-stub": hashlib.md5(body).hexdigest().upper()}, body)
+    except hongguo.V5SigningError as error:
+        raise PlaybackV5Error("signer", str(error)[:160]) from error
+    headers = {**headers, **security_headers}
+    try:
+        response = requests.post(signed_url, data=body, headers=headers,
                                  timeout=timeout, allow_redirects=False)
     except requests.RequestException as error:
         raise PlaybackV5Error("upstream-http") from error

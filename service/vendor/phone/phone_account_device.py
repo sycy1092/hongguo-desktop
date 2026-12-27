@@ -140,7 +140,12 @@ def parse_identity(payload: bytes) -> dict:
         token = value.get("device_token", "")
         if not isinstance(token, str) or len(token) > 8192:
             raise ValueError()
-        return {"device_id": str(device), "iid": str(install), "device_token": token}
+        # 5.44：注册响应下发的 klink_egdi 必须随播放模型查询一起发送，
+        # 否则连续取流后接口会持续返回 HTTP 200 空正文（v5 取源空响应）。
+        klink = value.get("klink_egdi", "")
+        if not isinstance(klink, str) or len(klink) > 256 or any(ord(c) < 33 or ord(c) > 126 for c in klink):
+            raise ValueError()
+        return {"device_id": str(device), "iid": str(install), "device_token": token, "klink_egdi": klink}
     except InitializationError:
         raise
     except Exception:
@@ -201,6 +206,10 @@ def load_context(path: Path) -> dict | None:
         state = json.loads(dpapi(path.read_bytes(), decrypt=True))
         params = state["params"]
         if params["aid"] != "8662" or not valid_id(params["device_id"]) or not valid_id(params["iid"]):
+            raise ValueError()
+        klink = params.get("klink_egdi")
+        if klink is not None and (not isinstance(klink, str) or len(klink) > 256
+                                  or any(ord(c) < 33 or ord(c) > 126 for c in klink)):
             raise ValueError()
         return state
     except Exception:
@@ -320,7 +329,8 @@ def _initialize_once(path: Path, client_factory=requests.Session) -> dict:
                     payload.extend(chunk)
                 identity = parse_identity(bytes(payload))
                 cookies = registration_cookies(response, client)
-        state = {"schema": 1, "params": {**params, "device_id": identity["device_id"], "iid": identity["iid"]},
+        state = {"schema": 1, "params": {**params, "device_id": identity["device_id"], "iid": identity["iid"],
+                                         **({"klink_egdi": identity["klink_egdi"]} if identity.get("klink_egdi") else {})},
                  "device_token": identity["device_token"], "cookies": cookies, "user_agent": USER_AGENT}
         encrypted = dpapi(json.dumps(state).encode())
         # Exclusive creation also prevents a race from replacing an initialized device.

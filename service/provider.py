@@ -466,6 +466,7 @@ class Provider:
         self._prefetch_queue = []
         self._prefetch_worker = None
         self._v5_guard = threading.Lock()
+        self._v5_legacy_checked = False
         self._leases = {}
         self._write_lock = threading.Lock()
         self.qr_login = QrLoginManager(self.account, self._commit_qr_session,
@@ -476,7 +477,7 @@ class Provider:
         self._history_cursor_key = secrets.token_bytes(32)
 
     @classmethod
-    def from_runtime(cls, data_dir, runtime_dir, signer_url):
+    def from_runtime(cls, data_dir, runtime_dir, signer_url, signer_token=None):
         data_dir, runtime_dir = Path(data_dir).resolve(), Path(runtime_dir).resolve()
         data_dir.mkdir(parents=True, exist_ok=True)
         os.environ.update(HG_DATA_DIR=str(data_dir), HG_RUNTIME_DIR=str(runtime_dir),
@@ -494,6 +495,8 @@ class Provider:
             "x-tt-store-region": "cn", "x-tt-store-region-src": "did", "passport-sdk-version": "5051452"}}
         (data_dir / "content-config.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
         sdk = importlib.import_module("vendor.hongguo")
+        # 本机签名进程的 Bearer token（从 stdin 传给签名进程），/sign 与 /sign-v5 都要带。
+        sdk.SIGN_TOKEN = signer_token or ""
         # Load only previously validated host priorities synchronously, then
         # refresh the small data-only manifest in the background. A GitHub
         # outage never blocks service startup or prevents use of built-in routes.
@@ -2055,10 +2058,72 @@ class Provider:
         with self._v5_guard:
             path = self.data_dir / "playback-spare.dpapi"
             context = phone_account_device.load_context(path) if path.is_file() else None
+            if context is not None and not context.get("params", {}).get("klink_egdi"):
+                retry = path.with_suffix(".klink-retry.json")
+                try:
+                    until = float(json.loads(retry.read_text(encoding="utf-8")).get("until", 0))
+                except (OSError, ValueError, TypeError, AttributeError):
+                    until = 0.0
+                if not self._v5_legacy_checked and time.time() >= until:
+                    self._v5_legacy_checked = True
+                    context = self._upgrade_legacy_v5_device(path, context) or context
             if context is None:
                 phone_account_device.initialize(path)
                 context = phone_account_device.load_context(path)
             return context
+
+    def _upgrade_legacy_v5_device(self, path, context):
+        """上游 1.5.44：旧匿名设备没有 klink_egdi，模型接口连续取流后会一直 HTTP 200 空正文。
+
+        把旧设备与会话文件挪到备份目录，注册一个带 klink_egdi 的新匿名设备；失败就原样搬回，
+        继续用旧上下文。6 小时内不再重试，避免反复注册。
+        """
+        import phone_sdk_recovery_v5
+        import phone_account_device
+        folder = path.parent
+        backup = folder / ("playback-spare.legacy-" + time.strftime("%Y%m%d-%H%M%S"))
+        retry = path.with_suffix(".klink-retry.json")
+        names = ["playback-spare.dpapi", "playback-spare.registration.pending",
+                 "playback-spare.attempt.json", *phone_sdk_recovery_v5.NAMES,
+                 "playback-sdk-v5-recovery.dpapi", "playback-sdk-v5-recovery.tmp"]
+        moved = []
+        try:
+            backup.mkdir(exist_ok=False)
+        except OSError:
+            return None
+        upgraded = None
+        try:
+            for name in names:
+                source = folder / name
+                if source.is_file() and not source.is_symlink():
+                    source.replace(backup / name)
+                    moved.append(name)
+            phone_account_device.initialize(path)
+            candidate = phone_account_device.load_context(path)
+            if candidate is not None and candidate.get("params", {}).get("klink_egdi"):
+                upgraded = candidate
+            print(f"[media] v5 device upgraded (klink_egdi={'yes' if upgraded else 'no'})", file=sys.stderr, flush=True)
+        except Exception as error:  # noqa: BLE001
+            print(f"[media] v5 device upgrade deferred {type(error).__name__}", file=sys.stderr, flush=True)
+        if upgraded is not None:
+            return upgraded
+        for name in names:
+            leftover = folder / name
+            if leftover.is_file():
+                leftover.unlink(missing_ok=True)
+        for name in moved:
+            saved = backup / name
+            if saved.is_file():
+                saved.replace(folder / name)
+        try:
+            backup.rmdir()
+        except OSError:
+            pass
+        try:
+            retry.write_text(json.dumps({"until": time.time() + 6 * 3600}), encoding="utf-8")
+        except OSError:
+            pass
+        return None
 
     def _v5_tracks(self, vid):
         """播放地址兜底：用 SDK v5（X-Medusa）会话取一次模型，失败返回 None。"""
@@ -2073,7 +2138,7 @@ class Provider:
                 return tracks
             return None
         except Exception as error:  # noqa: BLE001
-            print(f"[media] v5 lookup failed {type(error).__name__} {str(error)[:80]}", file=sys.stderr, flush=True)
+            print(f"[media] v5 lookup failed {type(error).__name__} reason={getattr(error, 'reason', '')} {getattr(error, 'diagnostic', {})}", file=sys.stderr, flush=True)
             return None
 
     def cached_episodes(self, series_id, quality="auto"):

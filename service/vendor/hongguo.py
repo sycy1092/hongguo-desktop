@@ -54,6 +54,10 @@ _pool = None
 session_loader = None
 IMAGE_SHRINK = 'W3siaW1hZ2VfdHlwZSI6MywiaW1hZ2Vfd2lkdGgiOjkwMCwic2hyaW5rX3R5cGUiOjN9LHsiaW1h\nZ2VfdHlwZSI6NCwiaW1hZ2Vfd2lkdGgiOjU0LCJzaHJpbmtfdHlwZSI6NH1d\n'
 SIGN_SERVERS = [s.strip() for s in (os.environ.get('SIGN_SERVER') or '').split(',') if s.strip()]
+SIGN_TOKEN = ''
+V5_SIGNER = True
+class V5SigningError(RuntimeError):
+    """Playback signing failed; callers must not fall back to the retired signer."""
 SIGN_LIST = (os.environ.get('HG_SIGN_LIST') or '').strip().lower() in ('1', 'true', 'yes', 'on')
 _sign_rr = [0]
 _sign_rr_lock = threading.Lock()
@@ -73,6 +77,15 @@ def _sign_session():
         _tls.sign = s
     return s
 
+def _sign_auth_headers():
+    token = globals().get('SIGN_TOKEN', '')
+    if not token:
+        return {}
+    if not isinstance(token, str) or re.fullmatch(r'[0-9a-f]{64}', token) is None:
+        raise RuntimeError('Owned signing service is not configured')
+    return {'Authorization': 'Bearer ' + token}
+
+
 def sign(url, headers, body=None):
     if not SIGN_SERVERS:
         raise RuntimeError('Owned signing service is not configured')
@@ -80,10 +93,11 @@ def sign(url, headers, body=None):
     payload = {'url': url, 'headers': headers}
     if body is not None:
         payload['body_base64'] = base64.b64encode(body).decode('ascii')
+    auth_headers = _sign_auth_headers()
     for _ in range(len(SIGN_SERVERS)):
         base = _next_sign_server()
         try:
-            response = session.post(base.rstrip('/') + '/sign', json=payload, timeout=40)
+            response = session.post(base.rstrip('/') + '/sign', json=payload, headers=auth_headers, timeout=40)
             response.raise_for_status()
             result = response.json()
             if isinstance(result, dict) and 'error' not in result and {'x-argus', 'x-gorgon', 'x-khronos'} <= {str(key).lower() for key in result}:
@@ -91,6 +105,43 @@ def sign(url, headers, body=None):
         except Exception:
             continue
     raise RuntimeError('Owned signing service is unavailable')
+
+
+def sign_v5(base_url, headers, body=None):
+    """One playback-model request signed by the native /sign-v5 signer.
+
+    base_url must be the canonical HTTPS URL without ts/_rticket; the signer
+    appends those and returns the tuned URL plus its own security headers.
+    """
+    if not SIGN_SERVERS:
+        raise V5SigningError('Owned V5 signing service is not configured')
+    if not isinstance(base_url, str) or not base_url.startswith('https://') or '?' not in base_url:
+        raise V5SigningError('Invalid V5 signing request')
+    if body is not None and not isinstance(body, (bytes, bytearray)):
+        raise V5SigningError('Invalid V5 signing request')
+    auth_headers = _sign_auth_headers()
+    session = _sign_session()
+    payload = {'url': base_url, 'headers': headers if headers is not None else {}}
+    if body is not None:
+        payload['body_base64'] = base64.b64encode(bytes(body)).decode('ascii')
+    for _ in range(len(SIGN_SERVERS)):
+        base = _next_sign_server()
+        try:
+            response = session.post(base.rstrip('/') + '/sign-v5', json=payload, headers=auth_headers, timeout=20)
+            response.raise_for_status()
+            result = response.json()
+            if not isinstance(result, dict) or 'error' in result:
+                continue
+            url, signed = result.get('url'), result.get('headers')
+            if not isinstance(url, str) or not isinstance(signed, dict) or '?' not in url:
+                continue
+            lowered = {str(key).lower(): value for key, value in signed.items()}
+            if not all(isinstance(value, str) for value in lowered.values()):
+                continue
+            return url, lowered
+        except Exception:
+            continue
+    raise V5SigningError('Owned V5 signing service is unavailable')
 
 _HQ_DEVICE_TYPE = os.environ.get('HG_DEVICE_TYPE') or 'PGT-AN10'
 _HQ_USER_AGENT = os.environ.get('HG_USER_AGENT') or 'com.phoenix.read/73932 (Linux; U; Android 12; zh_CN_#Hans; PGT-AN10; Build/V417IR;tt-ok/3.12.13.20)'
