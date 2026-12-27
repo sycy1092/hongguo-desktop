@@ -155,9 +155,9 @@ def _lookup_once(data_dir, context, video, *, allow_download=False, donor=None, 
             base_url, {"x-ss-stub": hashlib.md5(body).hexdigest().upper()}, body)
     except hongguo.V5SigningError as error:
         raise PlaybackV5Error("signer", str(error)[:160]) from error
-    headers = {**headers, **security_headers}
+    signed_headers = {**headers, **security_headers}
     try:
-        response = requests.post(signed_url, data=body, headers=headers,
+        response = requests.post(signed_url, data=body, headers=signed_headers,
                                  timeout=timeout, allow_redirects=False)
     except requests.RequestException as error:
         raise PlaybackV5Error("upstream-http") from error
@@ -165,6 +165,27 @@ def _lookup_once(data_dir, context, video, *, allow_download=False, donor=None, 
         if response.status_code != 200:
             raise PlaybackV5Error("upstream-http", http_status=response.status_code)
         payload = response.content
+    if not payload:
+        # 上游 1.5.52 实测：player/v1 会返回 HTTP 200 空正文，接着换它自带的兼容路由
+        # POST /novel/player/multi_video_model/v1/（biz_param 与 mixed_video_id_map
+        # 的键都不同：键 1 = 短剧）就能拿到真实模型。
+        from phone_playback_request_v5 import legacy_multi_playback
+        multi_url, multi_headers, multi_body = legacy_multi_playback(base_url, headers, str(video))
+        try:
+            multi_signed, multi_security = hongguo.sign_v5(
+                multi_url, {"x-ss-stub": hashlib.md5(multi_body).hexdigest().upper()}, multi_body)
+        except hongguo.V5SigningError as error:
+            raise PlaybackV5Error("signer", str(error)[:160]) from error
+        try:
+            multi_response = requests.post(multi_signed, data=multi_body,
+                                           headers={**multi_headers, **multi_security},
+                                           timeout=timeout, allow_redirects=False)
+        except requests.RequestException as error:
+            raise PlaybackV5Error("upstream-http") from error
+        with multi_response:
+            if multi_response.status_code != 200:
+                raise PlaybackV5Error("upstream-http", http_status=multi_response.status_code)
+            payload = multi_response.content
     if not payload:
         raise PlaybackV5Error("upstream-empty", http_status=200, body_bytes=0)
     if len(payload) > MAX_BODY:

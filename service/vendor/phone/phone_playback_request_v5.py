@@ -13,6 +13,22 @@ from urllib.parse import quote, urlencode
 
 HOST = 'api5-normal-sinfonlinea.fqnovel.com'
 PATH = '/novel/player/multi_video_model/player/v1'
+# 上游 1.5.52 实测：player/v1 返回 HTTP 200 空正文后，会自动换到这条兼容路由
+# POST /novel/player/multi_video_model/v1/（mixed_video_id_map 键是内容类型，1=短剧）。
+MULTI_PATH = '/novel/player/multi_video_model/v1/'
+
+
+def legacy_multi_playback(base_url, headers, video):
+    """Build the fallback multi-model request (body differs from player/v1)."""
+    url = base_url.replace(PATH, MULTI_PATH, 1)
+    payload = {'biz_param': {
+        'detail_page_version': 0, 'device_level': 3, 'disable_digg_stat': False,
+        'disable_video_relate_book': False, 'need_all_video_definition': True,
+        'need_mp4_align': False, 'use_os_player': False, 'use_server_dns': False,
+        'video_platform': 1024},
+        'mixed_video_id_map': {'1': [video]}}
+    body = gzip.compress(json.dumps(payload, separators=(',', ':')).encode(), mtime=0)
+    return url, dict(headers), body
 
 
 def build_playback_v5(context, video, milliseconds):
@@ -36,7 +52,7 @@ def build_playback_v5(context, video, milliseconds):
         if not isinstance(value, str) or not value or len(value) > 256 or any(ord(c) < 32 or ord(c) > 126 for c in value):
             raise ValueError('invalid-playback-profile')
     params.update(version_code='74732', version_name='7.4.7.32', update_version_code='74732',
-                  manifest_version_code='74732', device_platform='android', os='android',
+                  manifest_version_code='74732', device_platform='android', os='Android',
                   # 上游 1.5.44 对齐的官方 7.4.7.32 播放画像。
                   device_type='V2364A', device_brand='vivo', os_version='15', os_api='35',
                   resolution='1440*2560', dpi='640', channel='seo_laxin_pc_android', language='zh',
@@ -61,16 +77,10 @@ def build_playback_v5(context, video, milliseconds):
     base_url = 'https://' + HOST + PATH + '?' + query.decode('ascii')
     headers = {'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip',
         'Accept': 'application/json; charset=utf-8,application/x-protobuf', 'Accept-Encoding': 'gzip',
+        'User-Agent': 'com.phoenix.read/74732 (Linux; U; Android 15; zh_CN_#Hans; V2364A; Build/V417IR;tt-ok/3.12.13.20)',
         'X-Reading-Request': f'{milliseconds}-{100000000 + secrets.randbelow(900000000)}',
         'X-TT-Store-Region': 'cn-sc', 'X-TT-Store-Region-Src': 'uid',
         'X-SS-REQ-TICKET': str(milliseconds), 'lc': '101', 'passport-sdk-version': '5051452',
-        'sdk-version': '2', 'x-xs-from-web': '0'}
-    # 匿名设备注册下发的 cookie 与 install_id 一起走 Cookie 头。
-    cookie_parts = ['install_id=' + params['iid']]
-    for name in ('odin_tt', 'ttreq', 'store-region'):
-        value = cookies.get(name)
-        if isinstance(value, str) and value:
-            cookie_parts.append(f'{name}={value}')
-    cookie_parts.append('store-region-src=did')
-    headers['Cookie'] = '; '.join(cookie_parts)
+        'sdk-version': '2', 'x-xs-from-web': '0', 'x-vc-bdturing-sdk-version': '4.0.3.cn'}
+    # 注：抓包确认上游播放模型请求不带 Cookie（设备身份全在 query 里）。
     return base_url, headers, body
