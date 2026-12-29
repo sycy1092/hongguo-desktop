@@ -650,7 +650,7 @@ export default function Player({ detail:initialDetail, initialEpisode, initialPo
     try{
       const want=!reservedSeasons.has(target.id);
       const result=await window.hongguo.request<{synced:boolean;reserved:boolean;message?:string}>('/account/reservation',
-        {method:'POST',body:{itemId:target.id,reserved:want}});
+        {method:'POST',body:{itemId:target.id,reserved:want,expectedUid:latest.current.accountKey}});
       if(result.reserved)setReservedSeasons(previous=>new Set(previous).add(target.id));
       else setReservedSeasons(previous=>{const next=new Set(previous);next.delete(target.id);return next;});
       setSeasonNotice(result.reserved?`已预约《${target.title}》`:`已取消《${target.title}》的预约`);
