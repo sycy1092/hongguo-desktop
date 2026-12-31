@@ -5,7 +5,7 @@ import sys
 import tempfile
 import types
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,6 +107,7 @@ class CompatibilityTests(unittest.TestCase):
 
     def test_untrusted_or_missing_fallback_never_fetches_another_host(self):
         for value in (None, "http://fplay.bytedance.com/model", "https://localhost/model", "https://127.0.0.1/model", "https://evil.example/model"):
+            self.provider._source_failures.clear()
             self.track["_hq_fallback_api"] = value
             with self.assertRaises(ProviderError) as caught:
                 self.provider.source("12345678", 4)
@@ -127,6 +128,21 @@ class CompatibilityTests(unittest.TestCase):
             self.provider.source("12345678", 4)
         self.assertEqual(caught.exception.code, "MEDIA_CODEC_UNSUPPORTED")
         self.provider.source_downloader.download.assert_not_called()
+
+    def test_v5_model_fallback_api_is_used_for_bytevc2_only_tracks(self):
+        model = {"video_list": [{"main_url": "https://cdn.example.com/unsupported.mp4",
+                                 "video_meta": {"codec_type": "bytevc2", "definition": "1080p"},
+                                 "encrypt": False}],
+                 "fallback_api": {"fallback_api": self.fallback}}
+        with patch("vendor.playback_v5.lookup", return_value=model), \
+                patch.object(self.provider, "_v5_device", return_value={}):
+            tracks = self.provider._v5_tracks("23456789")
+        self.assertEqual(tracks[0]["_hq_fallback_api"], {"fallback_api": self.fallback})
+        supported = self.provider._compatible_tracks("23456789", tracks, lambda: None)
+        self.assertEqual(supported[0]["video_meta"]["codec_type"], "h265")
+        call = self.sdk.http_request.call_args
+        query = parse_qs(urlsplit(call.args[1]).query)
+        self.assertEqual(query["codec_type"], ["1"])
 
 
 class PlaybackUrlTests(unittest.TestCase):

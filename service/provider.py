@@ -2161,6 +2161,13 @@ class Provider:
             parsed = parse_video_model({"code": 0, "data": {"video_model": model}})
             tracks = parsed.get("video_list") if isinstance(parsed, dict) else parsed
             if isinstance(tracks, list) and tracks:
+                # v5 模型只有 ByteVC2 时，需要把模型顶层的 fallback_api 带给
+                # _compatible_tracks，让它按旧 SDK 的同一规则换取 h265/h264 线路。
+                fallback = parsed.get("fallback_api") if isinstance(parsed, dict) else None
+                if fallback:
+                    for track in tracks:
+                        if isinstance(track, dict):
+                            track["_hq_fallback_api"] = fallback
                 print(f"[media] v5 tracks ok ({len(tracks)} renditions)", file=sys.stderr, flush=True)
                 return tracks
             return None
