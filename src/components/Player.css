@@ -41,6 +41,11 @@
 @media(max-width:980px){.player-rail{right:8px;gap:7px}.player-rail button{width:46px;padding:7px 3px;font-size:9px}.player-intro-pop{right:64px;width:min(280px,60vw)}}
 .fullscreen-toolbar .toolbar-back{width:30px;height:30px;flex-shrink:0;margin-right:-2px}
 .player-pip{border-radius:14px;overflow:hidden;box-shadow:0 18px 60px #000a}
+/* 画中画置顶小窗：只保留播放/暂停、进度条和音量，隐藏其余浮层与控件。 */
+.player-pip .player-overlay-head,.player-pip .player-rail,.player-pip .player-intro-pop,.player-pip .fullscreen-toolbar{display:none!important}
+.player-pip .controls-row>:not(.pip-keep):not(.controls-spacer){display:none!important}
+.player-pip .volume-slider{display:inline-block}
+.player-pip .player-controls{padding:36px 14px 10px}
 .player-theater>:not(.playback-layout){display:none}
 .player-theater .playback-layout:not(:fullscreen){width:100%;height:100%;min-height:0;max-height:none;border:0;border-radius:0;box-shadow:none;background:#000}
 .player-theater .playback-layout:not(:fullscreen) .video-stage{height:100%;min-height:0;max-height:none;width:100%;aspect-ratio:auto;background:#000}
