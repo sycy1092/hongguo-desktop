@@ -1861,7 +1861,7 @@ class Provider:
             raise ProviderError("MEDIA_WEB_UNAVAILABLE", "官网播放线路暂时不可用，请重试当前集")
         return tracks, check
 
-    def source(self, series_id, episode, quality="auto", cancelled=None) -> Path:
+    def source(self, series_id, episode, quality="auto", cancelled=None, progressive=None) -> Path:
         sid = identifier(series_id)
         if quality not in QUALITIES:
             raise ProviderError("INPUT_INVALID", "清晰度不正确", 400)
@@ -1992,7 +1992,19 @@ class Provider:
                         attempted_urls.add(url); attempts += 1
                         try:
                             encrypted.unlink(missing_ok=True)
-                            self.source_downloader.download(url, encrypted, source_check)
+                            if progressive is not None:
+                                encryption = candidate.get("encrypt_info") or {}
+                                if encryption.get("encrypt"):
+                                    from vendor import unwrap_spade
+                                    spade = encryption.get("spade_a")
+                                    keys = [unwrap_spade.spade_to_key(spade, flag) for flag in (0, 1)]
+                                    keys = [key for key in keys if isinstance(key, str) and re.fullmatch(r"[0-9a-f]{32}", key)]
+                                    progressive.begin(keys, raw, encrypted=True)
+                                else:
+                                    progressive.begin([], raw, encrypted=False)
+                                self.source_downloader.download(url, encrypted, source_check, sink=progressive)
+                            else:
+                                self.source_downloader.download(url, encrypted, source_check)
                             downloaded, track = True, candidate
                             break
                         except ProviderError:
@@ -2001,6 +2013,9 @@ class Provider:
                             source_check()
                             last_error = ProviderError("MEDIA_DOWNLOAD_FAILED", "播放源连接失败，请重试当前集")
                             encrypted.unlink(missing_ok=True)
+                            if progressive is not None:
+                                # 渐进路径只试当前这一条线路；失败时交给媒体层回退到整集下载重试。
+                                raise last_error from None
                     if downloaded:
                         break
                 if downloaded or attempts >= 6:
@@ -2009,7 +2024,18 @@ class Provider:
                 raise last_error or ProviderError("MEDIA_DOWNLOAD_FAILED", "播放源连接失败，请重试当前集")
             source_check(True)
             encryption = track.get("encrypt_info") or {}
-            if encryption.get("encrypt"):
+            if progressive is not None:
+                try:
+                    progressive.finish()
+                except Exception as error:
+                    raise ProviderError("MEDIA_DECRYPT_FAILED", "这集播放源暂时无法解码，请更换清晰度后重试") from error
+                source_check(True)
+                # 等媒体线程吃完管道（ffmpeg 结束、PyAV 句柄已关）再改名，避免 Windows 上
+                # “文件正被占用”导致 os.replace 失败。
+                while not progressive.wait_consumed(timeout=.1):
+                    source_check(True)
+                os.replace(raw, out)
+            elif encryption.get("encrypt"):
                 from vendor import unwrap_spade, mp4_samples, decrypt
                 spade = encryption.get("spade_a")
                 keys = [unwrap_spade.spade_to_key(spade, flag) for flag in (0, 1)]
@@ -2023,8 +2049,9 @@ class Provider:
                 self._remux(raw, partial, lambda: (source_check(), False)[1])
             else:
                 os.replace(encrypted, partial)
-            source_check(True)
-            os.replace(partial, out)
+            if progressive is None:
+                source_check(True)
+                os.replace(partial, out)
             with self._source_guard:
                 self._leases[str(out)] = self._leases.get(str(out), 0) + 1
             self._source_failures.pop(key, None)

@@ -64,7 +64,28 @@ class SourceDownloader:
             if size and count!=size:raise SourceDownloadError("Incomplete source")
             return count
 
-    def download(self,url,path,cancel):
+    def _progressive(self,url,path,cancel,sink):
+        """Sequential download that hands each chunk to a progressive decryptor as it arrives."""
+        with self._response(url,cancel,{}) as response:
+            if response.status_code!=200:raise SourceDownloadError("Invalid complete source response")
+            size=int(response.headers.get("content-length") or 0)
+            if size<0 or size>MAX_SIZE:raise SourceDownloadError("Source size exceeds limit")
+            count=0
+            with path.open("wb") as handle:
+                for chunk in response.iter_content(256*1024):
+                    cancel()
+                    if not chunk:continue
+                    count+=len(chunk)
+                    if count>(size or MAX_SIZE) or count>MAX_SIZE:raise SourceDownloadError("Source exceeds its declared size")
+                    handle.write(chunk)
+                    sink.feed(chunk)
+            cancel()
+            if not count or size and count!=size:raise SourceDownloadError("Incomplete source")
+            return count
+
+    def download(self,url,path,cancel,sink=None):
+        if sink is not None:
+            return self._progressive(url,path,cancel,sink)
         try:
             with self._response(url,cancel,{}) as response:
                 if response.status_code!=200:raise SourceDownloadError("Invalid complete source response")

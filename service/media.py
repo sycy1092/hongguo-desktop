@@ -21,6 +21,8 @@ from urllib.parse import quote
 from fastapi import Body, HTTPException, Query, Request
 from fastapi.responses import Response
 
+from progressive import ProgressiveStream
+
 _FILE = re.compile(r"(?:index\.m3u8|init\.mp4|seg[0-9]{6}\.m4s)")
 _KEY = re.compile(r"[0-9a-f]{64}(?:\.part)?")
 _OWNER = "hongguo-media-v1"
@@ -465,13 +467,13 @@ class MediaManager:
         # 表现为“一直缓冲中”。软件编码慢一点，但能稳定播。
         return self._command(source, job.directory, self.SOFTWARE_ENCODER), None
 
-    def _render(self, job, command, fallback=None):
+    def _render(self, job, command, fallback=None, stdin_source=None):
         # 下载可以并行；解码/编码只允许一个进程。前台切集优先，预取让路，
         # 否则用户切到已缓存的集也要排在 5 集预取后面等几十秒。
         self._acquire_render(job)
         try:
             if job.stop.is_set(): raise MediaCancelled()
-            if self._encode(job, command) and fallback is not None:
+            if self._encode(job, command, stdin_source) and fallback is not None:
                 _media_log(f"[media] qsv failed ep{job.episode}, falling back to libx264")
                 self._clear_output(job.directory)
                 self._encode(job, fallback)
@@ -479,26 +481,47 @@ class MediaManager:
         finally:
             self._release_render(job)
 
-    def _encode(self, job, command):
+    def _encode(self, job, command, stdin_source=None):
         with (job.directory / "encode.log").open("wb") as errors:
             process = subprocess.Popen(command, cwd=job.directory,
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+                                       stdin=subprocess.PIPE if stdin_source is not None else subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL, stderr=errors,
                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
                                        | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
             with self.guard: job.process = process
-            while process.poll() is None:
-                # 前台有集在等时，正在跑的预取转码立刻让位：被杀掉的只是后台预热，
-                # 用户切集不用再等它转完（约 8～16 秒）。
-                if job.prefetch and self.preempt_prefetch.is_set():
-                    self._terminate(process)
-                    with self.guard: job.process = None
-                    raise MediaCancelled()
-                if job.stop.wait(.05):
-                    self._terminate(process)
-                    raise MediaCancelled()
-                # 需要后处理音画时间轴（edit-list 偏移）时，要等偏移写完再宣告就绪。
-                if not job.av_delay:
-                    self._mark_ready(job)
+            feeder = None
+            if stdin_source is not None:
+                def pump():
+                    try:
+                        for data in stdin_source.chunks():
+                            process.stdin.write(data)
+                        process.stdin.close()
+                    except Exception:  # noqa: BLE001
+                        # 流错误或 ffmpeg 提前退出：关闭 stdin 让对方结束；完整性和失败由上层检查。
+                        try:
+                            process.stdin.close()
+                        except Exception:
+                            pass
+                feeder = threading.Thread(target=pump, name="hongguo-progressive-feed", daemon=True)
+                feeder.start()
+            try:
+                while process.poll() is None:
+                    # 前台有集在等时，正在跑的预取转码立刻让位：被杀掉的只是后台预热，
+                    # 用户切集不用再等它转完（约 8～16 秒）。
+                    if job.prefetch and self.preempt_prefetch.is_set():
+                        self._terminate(process)
+                        with self.guard: job.process = None
+                        raise MediaCancelled()
+                    if job.stop.wait(.05):
+                        self._terminate(process)
+                        raise MediaCancelled()
+                    # 需要后处理音画时间轴（edit-list 偏移）时，要等偏移写完再宣告就绪。
+                    if not job.av_delay:
+                        self._mark_ready(job)
+            finally:
+                if feeder is not None:
+                    # 正常结束时 feeder 很快会自己退出；异常/被终止时由上层 close 流来唤醒它。
+                    feeder.join(timeout=0.2)
             if job.stop.is_set(): raise MediaCancelled()
             with self.guard: job.process = None
             if process.returncode == 0:
@@ -552,27 +575,85 @@ class MediaManager:
     def _run(self, job):
         source = None
         started = time.monotonic()
+        progressive = None
+        loader = None
+        loaded = {}
         _media_log(f"[media] preparing ep{job.episode} {job.quality}")
         try:
             if job.stop.is_set():
                 raise MediaCancelled()
-            source = Path(self.provider.source(job.series_id, job.episode, job.quality,
-                                                cancelled=job.stop.is_set))
+            streaming = False
+            if not job.prefetch:
+                # 前台播放先试边下边播：取源在后台线程下载，这里等首批明文出来就启动 ffmpeg。
+                progressive = ProgressiveStream()
+
+                def load_source():
+                    try:
+                        loaded["source"] = self.provider.source(
+                            job.series_id, job.episode, job.quality,
+                            cancelled=lambda: job.stop.is_set() or progressive.closed,
+                            progressive=progressive)
+                    except BaseException as error:  # noqa: BLE001
+                        loaded["error"] = error
+                    finally:
+                        progressive.mark_source_done()
+
+                loader = threading.Thread(target=load_source, name="hongguo-progressive-source", daemon=True)
+                loader.start()
+                status = progressive.wait_start()
+                if status == "ready":
+                    streaming = True
+                else:
+                    loader.join()
+                    if job.stop.is_set():
+                        raise MediaCancelled()
+                    error = loaded.get("error")
+                    if error is None and loaded.get("source") is not None:
+                        # 已有整集缓存，取源线程没走下载。
+                        source = Path(loaded["source"])
+                        progressive = None
+                    else:
+                        _media_log(f"[media] progressive unavailable ep{job.episode}: {getattr(error, 'code', type(error).__name__ if error is not None else status)}")
+                        progressive.close()
+                        progressive = None
+            if streaming:
+                media_source = progressive.raw_path
+            else:
+                if source is None:
+                    source = Path(self.provider.source(job.series_id, job.episode, job.quality,
+                                                        cancelled=job.stop.is_set))
+                    if not source.is_file():
+                        raise FileNotFoundError("视频源不存在")
+                    _media_log(f"[media] source ready ep{job.episode} in {time.monotonic() - started:.1f}s ({source.stat().st_size // 1024} KB)")
+                media_source = source
             if job.stop.is_set():
                 raise MediaCancelled()
-            if not source.is_file():
-                raise FileNotFoundError("视频源不存在")
-            _media_log(f"[media] source ready ep{job.episode} in {time.monotonic() - started:.1f}s ({source.stat().st_size // 1024} KB)")
-            # 整集源已落盘，读容器头即可知道真实总时长；不等待HLS完整编码。
-            job.duration = self._source_duration(source, job)
+            # 渐进路径下是正在生成的 raw 文件，但 moov 已在开头（faststart），PyAV 可直接读头。
+            job.duration = self._source_duration(media_source, job)
             # 同一个 key 上次被取消时可能留下 .part 目录；那是我们自己的中间产物，
             # 直接清掉重建，否则 mkdir 会抛 FileExistsError 让这一集永久失败。
             if job.directory.exists():
                 shutil.rmtree(job.directory, ignore_errors=True)
             job.directory.mkdir(exist_ok=False)
             (job.directory / "owner").write_text(_OWNER, encoding="ascii")
-            command, fallback = self._delivery_command(source, job)
-            self._render(job, command, fallback)
+            command, fallback = self._delivery_command(media_source, job)
+            if streaming:
+                _media_log(f"[media] progressive ready ep{job.episode} in {time.monotonic() - started:.1f}s")
+                command[command.index("-i") + 1] = "pipe:0"
+                self._render(job, command, fallback, stdin_source=progressive)
+                progressive.mark_consumed()
+                loader.join()
+                error = loaded.get("error")
+                if error is not None:
+                    raise error
+                if progressive.failed is not None:
+                    raise progressive.failed
+                source = Path(loaded["source"])
+                _media_log(f"[media] source ready ep{job.episode} in {time.monotonic() - started:.1f}s ({source.stat().st_size // 1024} KB)")
+            else:
+                self._render(job, command, fallback)
+            if job.stop.is_set():
+                raise MediaCancelled()
             if job.av_delay and job.av_delayed_track:
                 if not _shift_track_time(job.directory, job.av_delayed_track, job.av_delay):
                     raise RuntimeError("音画时间轴校正失败")
@@ -617,6 +698,25 @@ class MediaManager:
         finally:
             if job.process is not None:
                 self._terminate(job.process)
+            if progressive is not None:
+                progressive.close()
+            if loader is not None and loader.is_alive():
+                # 取消/失败时唤醒并等取源线程收尾；超时则让后台线程结束后再归还租约。
+                loader.join(timeout=10)
+            if loader is not None and loader.is_alive():
+                def reap():
+                    loader.join()
+                    path = loaded.get("source")
+                    if path is not None:
+                        release = getattr(self.provider, "release_source", None)
+                        if callable(release):
+                            try:
+                                release(path)
+                            except Exception:
+                                pass
+                threading.Thread(target=reap, name="hongguo-progressive-reap", daemon=True).start()
+            elif source is None:
+                source = loaded.get("source")
             if source is not None:
                 release = getattr(self.provider, "release_source", None)
                 if callable(release):
