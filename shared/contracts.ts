@@ -60,6 +60,8 @@ export interface NativeBridge {
   mediaRequestResult<T>(path:string,options?:{method?:string;body?:unknown;timeout?:number}):Promise<MediaRequestResult<T>>;
   request<T>(path: string, options?: { method?: string; body?: unknown; timeout?: number }): Promise<T>;
   getSettings(): Promise<Settings>; saveSettings(value: Partial<Settings>): Promise<Settings>;
+  /** 老板键录入期间暂时注销全局快捷键，避免按到旧组合时把窗口隐藏。 */
+  setBossKeyCapture(active: boolean): Promise<boolean>;
   getLibrary(): Promise<Library>; saveProgress(value: PlaybackProgress): Promise<void>;
   getHistory(query?: HistoryQuery): Promise<HistoryPage>;
   toggleFavorite(series: Series, desired?: boolean): Promise<Library>; removeHistory(id: string): Promise<Library>;

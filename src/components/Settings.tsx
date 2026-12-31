@@ -1,5 +1,7 @@
 import { CheckCircle2, Download, ExternalLink, FolderCheck, HardDrive, Info, Keyboard, Monitor, Moon, RefreshCw, ShieldCheck, Sun, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import type { KeyboardEvent } from 'react';
+import { bossKeyFromKeyboard, isModifierKey } from '../boss-key';
 import type { CacheStatus, Health, Settings as Preferences, UpdateInfo, UpdateTask } from '../../shared/contracts';
 import { APP_VERSION, REPOSITORY } from '../../shared/meta';
 import { Switch, bytes, message } from './ui';
@@ -22,10 +24,31 @@ export default function Settings({ settings, onChange, notify }: { settings: Pre
   useEffect(() => { let alive = true; void hardwareHevc().then(value => { if (alive) setHevc(value); }).catch(() => { if (alive) setHevc(false); }); return () => { alive = false; }; }, []);
   const [checking, setChecking] = useState(false), [update, setUpdate] = useState<UpdateInfo | null>(null), [checked, setChecked] = useState(false), [task, setTask] = useState<UpdateTask | null>(null), [downloadBusy, setDownloadBusy] = useState(false);
   const [bossKey, setBossKey] = useState(displayShortcut(settings.bossKey)), [diagnostic, setDiagnostic] = useState(''), [exporting, setExporting] = useState(false), [error, setError] = useState('');
+  const [capturingBossKey, setCapturingBossKey] = useState(false);
+  // 录入中组件被卸载（比如切走页面）也要把全局快捷键恢复回来。
+  useEffect(() => {
+    if (!capturingBossKey) return;
+    return () => { void window.hongguo.setBossKeyCapture(false).catch(() => {}); };
+  }, [capturingBossKey]);
   useEffect(() => { let active = true; window.hongguo.request<CacheStatus>('/media/cache').then(v => { if (active) setCache(v); }).catch(e => { if (active) setError(message(e)); }); window.hongguo.request<Health>('/health').then(v => { if (active) setHealth(v); }).catch(e => { if (active) setHealth({ ok: false, signer: false, version: '', error: message(e) }); }); const unsubscribe = window.hongguo.onUpdate(v => { if (active) setTask(v); }); return () => { active = false; unsubscribe(); }; }, []);
   useEffect(() => { setBossKey(displayShortcut(settings.bossKey)); }, [settings.bossKey]);
   const save = (patch: Partial<Preferences>) => { setError(''); void onChange(patch).catch(e => setError(message(e))); };
-  const saveShortcut = () => { const value = shortcut(bossKey); if (!value) { setError('快捷键格式不正确，例如 Ctrl+Shift+B、Alt+B。'); return; } save({ bossKey: value }); };
+  const stopBossKeyCapture = (input?: HTMLInputElement) => { setCapturingBossKey(false); void window.hongguo.setBossKeyCapture(false).catch(() => {}); input?.blur(); };
+  const captureBossKey = async (event: KeyboardEvent<HTMLInputElement>) => {
+    if (!capturingBossKey) return;
+    event.preventDefault(); event.stopPropagation();
+    const input = event.currentTarget;
+    if (event.key === 'Escape') { setError(''); stopBossKeyCapture(input); return; }
+    if (isModifierKey(event.key)) return; // 还在按住 Ctrl/Shift/Alt，等真正的按键
+    const display = bossKeyFromKeyboard(event);
+    if (!display) { setError('请按住 Ctrl / Alt / Shift 中的一个，再按字母或数字。'); return; }
+    const value = shortcut(display);
+    if (!value) { setError('快捷键格式不正确，请重试。'); return; }
+    setError('');
+    try { await onChange({ bossKey: value }); setBossKey(display); }
+    catch (e) { setError(message(e)); }
+    finally { stopBossKeyCapture(input); }
+  };
   const clear = async () => { setCacheBusy(true); setError(''); try { const data = await window.hongguo.request<CacheStatus>('/media/cache/clear', { method: 'POST' }); setCache(data); setConfirmClear(false); notify('闲置播放缓存已清理'); } catch (e) { setError(message(e)); } finally { setCacheBusy(false); } };
   const checkUpdate = async () => { setChecking(true); setError(''); try { setUpdate(await window.hongguo.checkUpdate()); setChecked(true); } catch (e) { setError(message(e)); } finally { setChecking(false); } };
   const download = async () => {
@@ -45,7 +68,7 @@ export default function Settings({ settings, onChange, notify }: { settings: Pre
     <section className="settings-section">
       <div className="settings-section-heading"><Keyboard size={21} /><div><h2>窗口与快捷键</h2><p>关闭窗口或播放时可用的快捷操作。</p></div></div>
       <div className="setting-row"><div><h3>关闭窗口后留在托盘</h3><p>关闭窗口时暂停播放；可以从任务栏通知区重新打开。</p></div><Switch checked={settings.closeToTray} label="关闭窗口后留在托盘" onChange={value => save({ closeToTray: value })} /></div>
-      <div className="setting-row"><div><h3>老板键</h3><p>按一次隐藏并暂停，再按一次恢复窗口。</p></div><div className="inline-actions"><input className="field boss-key" aria-label="老板键组合" value={bossKey} onChange={e => setBossKey(e.target.value)} placeholder="Ctrl+Shift+B" /><button className="btn secondary" disabled={bossKey === displayShortcut(settings.bossKey)} onClick={saveShortcut}>保存</button></div></div>
+      <div className="setting-row"><div><h3>老板键</h3><p>点击右侧输入框后直接按下想用的组合（如 Ctrl+Shift+B），自动录入并保存；按 Esc 取消。按一次隐藏并暂停，再按一次恢复窗口。</p></div><div className="inline-actions"><input className="field boss-key" aria-label="老板键组合" readOnly value={capturingBossKey ? '请按下快捷键…' : bossKey} placeholder="点击后直接按组合键" onFocus={() => { if (capturingBossKey) return; setCapturingBossKey(true); setError(''); void window.hongguo.setBossKeyCapture(true).catch(() => {}); }} onBlur={() => { if (!capturingBossKey) return; setCapturingBossKey(false); void window.hongguo.setBossKeyCapture(false).catch(() => {}); }} onKeyDown={captureBossKey} /></div></div>
       <PlayerShortcutGuide/>
     </section>
     <section className="settings-section"><div className="settings-section-heading"><ShieldCheck size={21} /><div><h2>服务与诊断</h2><p>播放遇到问题时，导出诊断信息帮助排查。</p></div></div><div className="setting-row"><div><h3 className="service-state"><span className={`status-dot ${health?.ok ? 'online' : ''}`} />{health?.ok ? '播放服务已连接' : health ? '播放服务暂未连接' : '正在检查播放服务'}</h3><p>{health ? health.error || (health.signer ? '本地服务与签名服务均已就绪' : '签名服务尚未就绪，请检查连接') : '读取本机服务状态'}</p></div><button className="btn secondary" onClick={reconnect}><RefreshCw size={15} />检查连接</button></div><div className="setting-row"><div><h3>导出诊断文件</h3><p>包含版本、服务状态和运行日志。</p></div><button className="btn secondary" onClick={exportDiagnostic} disabled={exporting}><FolderCheck size={16} />{exporting ? '正在导出…' : '导出诊断'}</button></div>{diagnostic && <p className="diagnostic-path"><CheckCircle2 size={15} />已保存到：{diagnostic}</p>}</section>

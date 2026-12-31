@@ -8,7 +8,7 @@ ipcRenderer.on('app:flush', () => {
 const bridge:NativeBridge={
   request:(path,options)=>ipcRenderer.invoke('api:request',path,options),
   mediaRequestResult:(path,options)=>ipcRenderer.invoke('media:request',path,options),
-  getSettings:()=>ipcRenderer.invoke('settings:get'),saveSettings:value=>ipcRenderer.invoke('settings:save',value),
+  getSettings:()=>ipcRenderer.invoke('settings:get'),saveSettings:value=>ipcRenderer.invoke('settings:save',value),setBossKeyCapture:active=>ipcRenderer.invoke('settings:boss-key-capture',active),
   getLibrary:()=>ipcRenderer.invoke('library:get'),saveProgress:value=>ipcRenderer.invoke('library:progress',value),
   getHistory:query=>ipcRenderer.invoke('history:query',query),
   toggleFavorite:(series,desired)=>ipcRenderer.invoke('library:favorite',series,desired),removeHistory:id=>ipcRenderer.invoke('library:remove',id),syncLibrary:options=>ipcRenderer.invoke('library:sync',options),
